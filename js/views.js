@@ -2064,7 +2064,7 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
 
     return `<div class="card">
         <div class="row" style="align-items:flex-start;flex-wrap:wrap;gap:10px 18px">
-          <div class="grow"><h3 style="margin:0">Doanh thu 30 ngày</h3>
+          <div class="grow" style="flex:1 1 260px"><h3 style="margin:0 0 4px">Doanh thu 30 ngày</h3>
             <div class="dim" style="font-size:13px">Trung bình ${tienGon(tb)}/ngày mở bán · cao nhất ${thuCua(cao.d)} ${ngayNgan(cao.d)}: ${tienGon(cao.s)}</div></div>
           <div class="mtd"><div class="dim">Tháng này (1–${Number(App.today.slice(8, 10))})</div>
             <b class="num">${tien(mtd.s)}</b> ${this.thayDoi(mtd.s, pv.s)}
@@ -2139,15 +2139,20 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
 
   dash(d){
     const tong = d.tiers.reduce((a, t) => a + t.count, 0) || 1;
-    return `<div class="wrap">
+    return `<div class="wrap dash">
       ${head('Tổng quan', false, `<button class="chip" data-act="reload">↻</button>`)}
-      ${!d.last_backup || !d.last_backup.ok || d.last_backup.error || Date.now() / 1000 - d.last_backup.at > 36 * 3600
-        ? `<button class="note dashlink" data-act="go:backup" style="color:var(--warn);width:100%;text-align:left">💾 ${!d.last_backup ? 'Chưa sao lưu dữ liệu lần nào' : d.last_backup.error ? 'Sao lưu gần nhất bị lỗi: ' + esc(d.last_backup.error) : 'Đã hơn 1 ngày chưa sao lưu'} — bấm để xem ›</button>` : ''}
-      ${d.reports_open ? `<button class="note dashlink" data-act="tab" data-id="bills" style="color:var(--warn);width:100%;text-align:left">📣 ${d.reports_open} báo sai hoá đơn chờ xử lý ›</button>` : ''}
-      ${d.tasks_week && d.tasks_week.missed.length ? `<button class="note dashlink" data-act="go:tasks" style="color:var(--warn)">✅ Tuần này bỏ lỡ ${d.tasks_week.missed.length} việc:
-        ${d.tasks_week.missed.slice(0, 4).map(m => esc(m.title) + ' ' + thuCua(m.due)).join(', ')}${d.tasks_week.missed.length > 4 ? '…' : ''} ›</button>`
-        : d.tasks_week && d.tasks_week.total ? `<button class="note dashlink" data-act="go:tasks">✅ Việc tuần này: xong ${d.tasks_week.done}/${d.tasks_week.total} ›</button>` : ''}
-      ${d.bookings_today ? `<button class="note dashlink" data-act="tab" data-id="sched" style="width:100%;text-align:left">📅 Hôm nay có ${d.bookings_today} lịch hẹn${d.unconfirmed ? ` · <b style="color:var(--warn)">${d.unconfirmed} lịch khách tự đặt chưa xác nhận</b>` : ''} ›</button>` : ''}
+      ${(() => {
+        const a = [];
+        if (!d.last_backup || !d.last_backup.ok || d.last_backup.error || Date.now() / 1000 - d.last_backup.at > 36 * 3600)
+          a.push(['go:backup', '', '💾', `${!d.last_backup ? 'Chưa sao lưu dữ liệu lần nào' : d.last_backup.error ? 'Sao lưu gần nhất bị lỗi: ' + esc(d.last_backup.error) : 'Đã hơn 1 ngày chưa sao lưu'} — bấm để xem`, true]);
+        if (d.reports_open) a.push(['tab', 'bills', '📣', `${d.reports_open} báo sai hoá đơn chờ xử lý`, true]);
+        if (d.tasks_week && d.tasks_week.missed.length) a.push(['go:tasks', '', '✅', `Tuần này bỏ lỡ ${d.tasks_week.missed.length} việc: `
+          + d.tasks_week.missed.slice(0, 4).map(m => esc(m.title) + ' ' + thuCua(m.due)).join(', ') + (d.tasks_week.missed.length > 4 ? '…' : ''), true]);
+        else if (d.tasks_week && d.tasks_week.total) a.push(['go:tasks', '', '✅', `Việc tuần này: xong ${d.tasks_week.done}/${d.tasks_week.total}`]);
+        if (d.bookings_today) a.push(['tab', 'sched', '📅', `Hôm nay có ${d.bookings_today} lịch hẹn${d.unconfirmed ? ` · <b style="color:var(--warn)">${d.unconfirmed} lịch khách tự đặt chưa xác nhận</b>` : ''}`]);
+        return a.length ? `<div class="dashalerts">${a.map(([act, id, ic, txt, warn]) =>
+          `<button class="note dashlink${warn ? ' warn' : ''}" data-act="${act}"${id ? ` data-id="${id}"` : ''}><span class="ic">${ic}</span><span class="grow">${txt}</span><span class="go">›</span></button>`).join('')}</div>` : '';
+      })()}
       <div class="stats">
         <div class="stat"><div class="n">${tienGon(d.today.amount)}</div><div class="l">doanh thu hôm nay · ${d.today.visits} HĐ</div></div>
         <div class="stat"><div class="n">${tienGon(d.month.amount)}</div><div class="l">doanh thu tháng này · ${d.month.visits} HĐ
@@ -2164,6 +2169,23 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
           <div><b class="num"${d.svc.low ? ' style="color:var(--warn)"' : ''}>${d.svc.low}</b><span class="pl">khách chưa hài lòng (≤3)</span></div>
           <div><b class="num">${d.svc.cancelled}</b><span class="pl">phiếu bị huỷ</span></div>
         </div></button>` : ''}
+      ${d.barbers.length || d.no_barber ? `<div class="card"><h3>Thợ cắt tháng này</h3>
+          ${d.barbers.length ? `<div class="tblwrap dashbarbt" style="border:0"><table class="tbl dashbarb">
+            <thead><tr><th>Thợ</th><th class="r">Lượt</th><th class="r">Khách</th><th class="r" title="Khách đã từng cắt với chính thợ này trước tháng này">Quay lại</th><th class="r">Tiền DV</th><th class="r" title="Trung bình mỗi hoá đơn">TB/HĐ</th></tr></thead>
+            <tbody>${d.barbers.map(b => `<tr style="cursor:default"><td><b>${esc(b.name)}</b></td><td class="r num">${b.visits}</td>
+              <td class="r num">${b.customers}</td>
+              <td class="r num">${b.returning} <span class="dim">(${b.customers ? Math.round(b.returning / b.customers * 100) : 0}%)</span></td>
+              <td class="r num">${tienGon(b.amount)}</td><td class="r num">${b.visits ? tienGon(Math.round(b.amount / b.visits)) : '—'}</td></tr>`).join('')}</tbody></table></div>
+          <div class="dashbarbm">${d.barbers.map(b => `<div class="bm"><b>${esc(b.name)}</b>
+            <div class="bmg">
+              <div><span>Lượt</span><b class="num">${b.visits}</b></div>
+              <div><span>Khách</span><b class="num">${b.customers}</b></div>
+              <div><span>Quay lại</span><b class="num">${b.returning} <small class="dim">(${b.customers ? Math.round(b.returning / b.customers * 100) : 0}%)</small></b></div>
+              <div><span>Tiền DV</span><b class="num">${tienGon(b.amount)}</b></div>
+              <div><span>TB/HĐ</span><b class="num">${b.visits ? tienGon(Math.round(b.amount / b.visits)) : '—'}</b></div>
+            </div></div>`).join('')}</div>` : ''}
+          ${d.no_barber ? `<div class="dim" style="margin-top:6px;color:var(--warn)">${d.no_barber} lượt tháng này chưa ghi thợ.</div>` : ''}
+      </div>` : ''}
       <div class="cols">
         <div class="card"><h3>Khách theo hạng</h3>
           ${d.tiers.map(t => `<div class="tbar"><div class="t">${tierBadge(t)}</div>
@@ -2172,21 +2194,17 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
           ${d.no_tier ? `<div class="dim" style="margin-bottom:4px">Chưa lên hạng: <b>${d.no_tier}</b> khách</div>` : ''}
           <div class="dim">${d.customers} khách trong danh sách · ${d.month.new_customers} khách mới tháng này</div>
         </div>
-        ${d.barbers.length || d.no_barber ? `<div class="card"><h3>Thợ cắt tháng này</h3>
-          ${d.barbers.length ? `<div class="tblwrap" style="border:0"><table class="tbl" style="font-size:13.5px">
-            <thead><tr><th>Thợ</th><th class="r">Lượt</th><th class="r">Khách</th><th class="r" title="Khách đã từng cắt với chính thợ này trước tháng này">Quay lại</th><th class="r">Tiền DV</th><th class="r" title="Trung bình mỗi hoá đơn">TB/HĐ</th></tr></thead>
-            <tbody>${d.barbers.map(b => `<tr style="cursor:default"><td><b>${esc(b.name)}</b></td><td class="r num">${b.visits}</td>
-              <td class="r num">${b.customers}</td>
-              <td class="r num">${b.returning} <span class="dim">(${b.customers ? Math.round(b.returning / b.customers * 100) : 0}%)</span></td>
-              <td class="r num">${tienGon(b.amount)}</td><td class="r num">${b.visits ? tienGon(Math.round(b.amount / b.visits)) : '—'}</td></tr>`).join('')}</tbody></table></div>` : ''}
-          ${d.no_barber ? `<div class="dim" style="margin-top:6px;color:var(--warn)">${d.no_barber} lượt tháng này chưa ghi thợ.</div>` : ''}
-        </div>` : ''}
         <div class="card"><h3>Quầy ghi tháng này</h3>
           ${d.by_user.length ? d.by_user.map(u => `<div class="row" style="padding:4px 0"><span class="grow">${esc(u.name)}</span>
             <b class="num">${u.n}</b></div>`).join('') : '<div class="dim">Chưa có lượt nào.</div>'}
-          <div class="dim" style="margin-top:6px">${d.month.voided} hoá đơn bị huỷ trong tháng · doanh thu ${tien(d.month.amount)}
-            (tiền mặt ${tienGon(d.month.cash)} · chuyển khoản ${tienGon(d.month.transfer)}${d.month.tip ? ' · gồm tip ' + tienGon(d.month.tip) : ''}${d.month.discount ? ' · đã giảm ' + tienGon(d.month.discount) : ''})</div>
-          <div class="dim">Đối soát gần nhất: ${esc(d.last_import || 'chưa có')}</div>
+          <div class="kvs">
+            <div><span>Tiền mặt</span><b class="num">${tienGon(d.month.cash)}</b></div>
+            <div><span>Chuyển khoản</span><b class="num">${tienGon(d.month.transfer)}</b></div>
+            ${d.month.tip ? `<div><span>Gồm tip</span><b class="num">${tienGon(d.month.tip)}</b></div>` : ''}
+            ${d.month.discount ? `<div><span>Đã giảm</span><b class="num">${tienGon(d.month.discount)}</b></div>` : ''}
+            <div><span>Hoá đơn bị huỷ</span><b class="num"${d.month.voided ? ' style="color:var(--warn)"' : ''}>${d.month.voided}</b></div>
+          </div>
+          <div class="dim" style="margin-top:10px">Đối soát gần nhất: ${esc(d.last_import || 'chưa có')}</div>
         </div>
       </div>
       ${d.flagged.length ? `<div class="card"><h3 style="color:var(--bad)">Lượt quầy ghi mà không có hoá đơn KiotViet (${d.flagged.length})</h3>
