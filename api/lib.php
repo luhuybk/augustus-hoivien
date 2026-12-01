@@ -192,6 +192,10 @@ function mhMigrate(PDO $pdo): void {
     mhAddColumn($pdo, 'promos', $cot, $kieu);
   mhAddColumn($pdo, 'visits', 'promo_id', 'INTEGER');
   $pdo->exec('CREATE INDEX IF NOT EXISTS idx_visit_promo ON visits(promo_id, customer_id) WHERE promo_id IS NOT NULL');
+  /* Quy trình phục vụ (mời nước, bánh, hỏi cảm nhận) ghi theo hoá đơn. */
+  mhAddColumn($pdo, 'visits', 'steps', "TEXT NOT NULL DEFAULT ''");
+  mhAddColumn($pdo, 'visits', 'rating', 'INTEGER');
+  mhAddColumn($pdo, 'visits', 'feedback', "TEXT NOT NULL DEFAULT ''");
 
   if ((int)$pdo->query('SELECT COUNT(*) FROM users')->fetchColumn() > 0) {
     mhSyncOwnerFromConfig($pdo);
@@ -936,6 +940,8 @@ function mhVisitList(string $where, array $args, int $limit = 200): array {
     $r['items'] = $items[$r['id']] ?? [];
     $r['reports'] = $bao[$r['id']] ?? [];
     $r['flags'] = array_values(array_filter(explode(',', (string)$r['flags'])));
+    $r['steps'] = ($r['steps'] ?? '') !== '' ? (json_decode($r['steps'], true) ?: []) : [];
+    $r['rating'] = isset($r['rating']) && $r['rating'] !== null ? (int)$r['rating'] : null;
   }
   unset($r);
   return $rows;
@@ -1757,4 +1763,93 @@ function mhNoticeUnread(array $u): int {
                           AND NOT EXISTS (SELECT 1 FROM notice_reads r WHERE r.notice_id = n.id AND r.user_id = ?)");
   $st->execute([$nay, $nay, $u['id']]);
   return (int)$st->fetchColumn();
+}
+
+/* ---------------- quy trình phục vụ ----------------
+
+   Chủ đặt các bước phải làm với mỗi khách (mời nước, mời bánh, hỏi cảm
+   nhận cuối buổi…). Hoá đơn có dịch vụ thì quầy phải đánh dấu từng bước:
+   ĐÃ LÀM (chọn món nếu có lựa chọn, vd. Trà / Cà phê) hoặc KHÔNG + lý do
+   rõ ràng. Bước kiểu 'rating' là hỏi khách chấm 1–5, chấm ≤ 3 thì phải
+   ghi khách chưa hài lòng điều gì.
+
+   Lưu ở settings.svc_steps: {"on":1,"steps":[{id,name,kind,opts,reasons,hint}]}.
+   Chưa lưu lần nào thì dùng bộ mặc định dưới đây. */
+const MH_STEP_KINDS = ['check', 'rating'];
+
+function mhStepsDefault(): array {
+  return ['on' => 1, 'steps' => [
+    ['id' => 'nuoc', 'name' => 'Mời nước', 'kind' => 'check', 'opts' => ['Trà', 'Nước suối', 'Cà phê'],
+     'reasons' => ['Khách không uống', 'Khách mang nước theo', 'Hết nước'], 'hint' => 'Mời ngay khi khách ngồi xuống.'],
+    ['id' => 'banh', 'name' => 'Mời bánh kẹo', 'kind' => 'check', 'opts' => [],
+     'reasons' => ['Khách không ăn', 'Hết bánh kẹo'], 'hint' => ''],
+    ['id' => 'fb', 'name' => 'Hỏi cảm nhận của khách', 'kind' => 'rating', 'opts' => [],
+     'reasons' => ['Khách vội về', 'Khách không muốn góp ý'],
+     'hint' => 'Cuối buổi, trước khi tính tiền: "Anh thấy tóc hôm nay ổn không ạ?"'],
+  ]];
+}
+
+function mhStepsCfg(): array {
+  $v = json_decode((string)mhSetting('svc_steps', ''), true);
+  if (!is_array($v) || !isset($v['steps']) || !is_array($v['steps'])) return mhStepsDefault();
+  return ['on' => !empty($v['on']) ? 1 : 0, 'steps' => array_values($v['steps'])];
+}
+
+/* Kiểm phần quy trình quầy gửi lên lúc thanh toán. $in = {id: {st, opt, reason}}.
+   Trả [steps để lưu, rating, feedback] hoặc chuỗi lỗi. $nghiem = false (hoá
+   đơn lưu lúc mất mạng, chủ ghi bù ngày cũ) thì bước thiếu cho qua. */
+function mhStepsCheck(array $cfg, $in, $rating, string $fb, bool $nghiem) {
+  $in = is_array($in) ? $in : [];
+  $ra = []; $diem = null;
+  foreach ($cfg['steps'] as $s) {
+    $x = $in[$s['id']] ?? null;
+    if (!is_array($x) || !in_array($x['st'] ?? '', ['done', 'skip'], true)) {
+      if ($nghiem) return 'Chưa xong quy trình: "' . $s['name'] . '" — đánh dấu đã làm, hoặc bấm Không và ghi lý do.';
+      continue;
+    }
+    $dong = ['id' => $s['id'], 'name' => $s['name'], 'st' => $x['st'], 'opt' => '', 'reason' => ''];
+    if ($x['st'] === 'skip') {
+      $ly = mb_substr(trim(preg_replace('/\s+/u', ' ', (string)($x['reason'] ?? ''))), 0, 120);
+      if (mb_strlen($ly) < 3) return 'Ghi lý do không ' . mb_strtolower($s['name']) . ' (vd. "' . ($s['reasons'][0] ?? 'khách từ chối') . '").';
+      $dong['reason'] = $ly;
+    } elseif ($s['kind'] === 'rating') {
+      $d = (int)$rating;
+      if ($d < 1 || $d > 5) return 'Chọn khách chấm mấy sao ở bước "' . $s['name'] . '".';
+      if ($d <= 3 && mb_strlen(trim($fb)) < 3) return 'Khách chấm ' . $d . '/5 — ghi khách chưa hài lòng điều gì.';
+      $diem = $d;
+    } else {
+      $dong['opt'] = mb_substr(trim((string)($x['opt'] ?? '')), 0, 40);
+    }
+    $ra[] = $dong;
+  }
+  return [$ra, $diem, $diem !== null ? mb_substr(trim($fb), 0, 500) : ''];
+}
+
+/* ---------------- phiếu khách đang trong tiệm ---------------- */
+
+function mhTicketPaid(string $ref, int $vid, int $uid): void {
+  db()->prepare("UPDATE tickets SET status = 'paid', visit_id = ?, closed_at = ?, closed_by = ? WHERE ref = ? AND status <> 'paid'")
+      ->execute([$vid, time(), $uid, $ref]);
+}
+
+function mhTicketRow(array $t, bool $state = true): array {
+  $ra = ['ref' => $t['ref'], 'rev' => (int)$t['rev'], 'status' => $t['status'], 'date' => $t['open_date'],
+         'opened_at' => (int)$t['opened_at'], 'updated_at' => (int)$t['updated_at'],
+         'opened_by' => $t['opened_name'] ?? null, 'updated_by' => $t['updated_name'] ?? null,
+         'customer_id' => $t['customer_id'] !== null ? (int)$t['customer_id'] : null,
+         'barber_id' => $t['barber_id'] !== null ? (int)$t['barber_id'] : null, 'barber_name' => $t['barber_name'] ?? null,
+         'label' => $t['label'], 'summary' => $t['summary'], 'total' => (int)$t['total'],
+         'closed_at' => $t['closed_at'] !== null ? (int)$t['closed_at'] : null, 'closed_by' => $t['closed_name'] ?? null,
+         'cancel_note' => $t['cancel_note']];
+  if ($state) $ra['state'] = json_decode($t['state'], true) ?: new stdClass();
+  return $ra;
+}
+
+function mhTickets(string $where, array $args): array {
+  $st = db()->prepare("SELECT t.*, ou.name AS opened_name, uu.name AS updated_name, cu.name AS closed_name, b.name AS barber_name
+                         FROM tickets t LEFT JOIN users ou ON ou.id = t.opened_by LEFT JOIN users uu ON uu.id = t.updated_by
+                    LEFT JOIN users cu ON cu.id = t.closed_by LEFT JOIN barbers b ON b.id = t.barber_id
+                        WHERE $where ORDER BY t.opened_at");
+  $st->execute($args);
+  return $st->fetchAll();
 }

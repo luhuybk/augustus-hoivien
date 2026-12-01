@@ -27,7 +27,9 @@ const App = {
   ui: {justGot: []},
   data: {},
   posData: {},
-  pos: null,              /* hoá đơn đang lập — giữ nguyên khi chuyển tab qua lại */
+  pos: null,              /* phiếu đang mở trên màn — giữ nguyên khi chuyển tab qua lại */
+  /* Các phiếu khách đang trong tiệm (nhiều hoá đơn cùng lúc) — xem tixSync. */
+  tix: [], _paid: [],
   pay: {open: 0},
   mine: {month: ''},
   sched: {date: '', sel: 0, form: null, off: null, mode: 'day'},
@@ -90,9 +92,13 @@ const App = {
       catch(e){ /* hết phiên thì API.call đã dọn token; lỗi mạng thì vẫn thử vẽ */ }
     }
     this.queueLoad();
-    window.addEventListener('online',  () => { this.drawQbar(); this.queueFlush(); });
+    this.tixLoad();
+    window.addEventListener('online',  () => { this.drawQbar(); this.queueFlush(); this.tixSync(); });
     window.addEventListener('offline', () => this.drawQbar());
     setInterval(() => { if (this.queue.some(x => x.status === 'wait')) this.queueFlush(); }, 20000);
+    /* Màn bán hàng đang mở: 20 giây hỏi một lần phiếu ở máy khác (chủ mở
+       phiếu trên điện thoại, quầy thấy ngay). */
+    setInterval(() => { if (!document.hidden && this.cur.name === 'pos' && this.today) this.tixPull(true); }, 20000);
     /* Service worker giữ sẵn trang + css/js trên máy: mất mạng mà lỡ tải lại
        trang thì app vẫn mở được để tính tiền. Chỉ bật trên máy chủ thật. */
     if ('serviceWorker' in navigator && location.protocol === 'https:')
@@ -213,6 +219,7 @@ const App = {
           this.posData = cu;
         }
         this.tierDisc = this.posData.tier_disc;
+        await this.tixPull();
         if (!this.pos) this.posReset();
         this.drawPos();
         const q = $('#posQ');
@@ -260,6 +267,15 @@ const App = {
       case 'backup':
         view.innerHTML = Views.backup(await API.call('backup_info'));
         break;
+      case 'steps':
+        if (!s.ed) s.ed = (await API.call('pos_init')).steps;
+        view.innerHTML = Views.stepsEdit(s.ed);
+        break;
+      case 'svcrep': {
+        this.svcMonth = this.svcMonth || this.today.slice(0, 7);
+        view.innerHTML = Views.svcReport(await API.call('steps_report', {month: this.svcMonth}), this.svcMonth);
+        break;
+      }
       case 'mine': {
         this.data.mine = await API.call('my_bills', this.mine.month ? {month: this.mine.month} : {});
         this.mine.month = this.data.mine.month;
@@ -428,15 +444,181 @@ const App = {
 
   /* ---------------- bán hàng ---------------- */
 
-  posReset(){
-    this.pos = {cus: null, q: '', rows: null, err: '', newCus: false, newPhone: '',
-                barber: null, lines: [], promo: 0, tip: '', mdReason: '', pay: '', given: '', cashPart: '',
-                guests: 0, target: 0, gBarber: {},
-                note: '', date: this.today, done: null,
-                /* Mã riêng của hoá đơn đang lập — mất mạng giữa chừng bấm lại
-                   thì máy chủ trả hoá đơn cũ, không tạo hai lần. */
-                ref: Date.now().toString(36) + Math.random().toString(36).slice(2, 10)};
+  posBlank(){
+    return {cus: null, q: '', rows: null, err: '', newCus: false, newPhone: '',
+            barber: null, lines: [], promo: 0, tip: '', mdReason: '', pay: '', given: '', cashPart: '',
+            guests: 0, target: 0, gBarber: {},
+            note: '', date: this.today, done: null,
+            /* Quy trình phục vụ: {id bước: {st: 'done'|'skip', opt, reason}}, điểm khách chấm, góp ý. */
+            steps: {}, rating: 0, fb: '',
+            opened_at: Math.floor(Date.now() / 1000), rev: 0, sig: '',
+            /* Mã riêng của phiếu = mã hoá đơn khi thanh toán — mất mạng giữa
+               chừng bấm lại thì máy chủ trả hoá đơn cũ, không tạo hai lần. */
+            ref: Date.now().toString(36) + Math.random().toString(36).slice(2, 10)};
   },
+
+  /* Phiếu mới cho khách vừa vào — phiếu đang làm dở vẫn nằm trên thanh
+     phiếu, bấm vào là quay lại. Có sẵn một phiếu trống thì dùng luôn. */
+  posReset(){
+    this.tixPrune(null);
+    let t = this.tix.find(x => !this.tixHas(x));
+    if (!t){ t = this.posBlank(); this.tix.push(t); }
+    this.pos = t;
+    this.tixStore();
+    return t;
+  },
+
+  posSwitch(ref){
+    const t = this.tix.find(x => x.ref === ref);
+    if (!t) return;
+    this.tixPrune(t);
+    this.pos = t;
+    this.tixStore();
+    window.scrollTo(0, 0);
+    this.drawPos();
+  },
+
+  /* ---------------- phiếu khách trong tiệm ----------------
+
+     Mỗi phiếu = một hoá đơn đang lập. Lưu ở máy (localStorage, mất mạng
+     vẫn còn) và đẩy lên máy chủ sau mỗi thay đổi (chờ 1 giây cho gom) —
+     máy khác cùng thấy, tải lại trang không mất. Hai máy sửa cùng một
+     phiếu thì máy lưu sau thắng (hiếm: mỗi phiếu thường chỉ một người làm). */
+
+  tixHas(t){ return !!(t.cus || t.lines.length || t.booking || Object.keys(t.steps || {}).length); },
+
+  tixPick(t){
+    const o = {};
+    ['cus', 'barber', 'lines', 'promo', 'tip', 'mdReason', 'pay', 'given', 'cashPart', 'guests', 'target', 'gBarber',
+     'note', 'date', 'booking', 'bookingLabel', 'steps', 'rating', 'fb', 'opened_at'].forEach(k => { if (t[k] !== undefined) o[k] = t[k]; });
+    return o;
+  },
+  tixSig(t){ return JSON.stringify(this.tixPick(t)); },
+
+  tixLabel(t){
+    return t.cus ? (t.cus.walkin ? 'Khách lẻ' : t.cus.name || t.cus.phone || 'Khách')
+      : t.bookingLabel ? t.bookingLabel.replace(/^\S+ · /, '') || 'Khách hẹn' : 'Phiếu mới';
+  },
+
+  /* Bỏ các phiếu trống (trừ phiếu keep). Phiếu trống đã lên máy chủ thì
+     huỷ luôn ở máy chủ, không thì lần tải sau nó lại hiện. */
+  tixPrune(keep){
+    this.tix = this.tix.filter(t => {
+      if (t === keep || this.tixHas(t)) return true;
+      if (t.rev > 0) API.call('ticket_cancel', {ref: t.ref, reason: ''}).catch(() => {});
+      return false;
+    });
+  },
+
+  tixStore(){
+    try{
+      localStorage.setItem('memberhub.tix', JSON.stringify(this.tix.filter(t => this.tixHas(t))
+        .map(t => Object.assign(this.tixPick(t), {ref: t.ref, rev: t.rev, sig: t.sig}))));
+      localStorage.setItem('memberhub.tixcur', this.pos && !this.pos.done ? this.pos.ref : '');
+    }catch(e){}
+  },
+  tixLoad(){
+    let ds = [];
+    try{ ds = JSON.parse(localStorage.getItem('memberhub.tix') || '[]'); }catch(e){}
+    this.tix = ds.map(x => Object.assign(this.posBlank(), x));
+    let cur = '';
+    try{ cur = localStorage.getItem('memberhub.tixcur') || ''; }catch(e){}
+    this.pos = this.tix.find(t => t.ref === cur) || null;
+  },
+
+  /* Có thay đổi: lưu máy ngay, máy chủ thì gom 1 giây. */
+  tixTouch(){
+    if (!this.pos || this.pos.done) return;
+    if (!this.tix.includes(this.pos)) return;
+    this.tixStore();
+    clearTimeout(this._tixT);
+    this._tixT = setTimeout(() => this.tixSync(), 1000);
+  },
+
+  async tixSync(){
+    if (this._tixBusy){ this._tixAgain = true; return; }
+    if (!API.token || API.isBarber()) return;
+    this._tixBusy = true;
+    try{
+      for (const t of this.tix.slice()){
+        if (!this.tixHas(t) && !t.rev) continue;
+        const sig = this.tixSig(t);
+        if (sig === t.sig) continue;
+        const sv = this.posData.services || [];
+        try{
+          const r = await API.call('ticket_save', {ref: t.ref, rev: t.rev, opened_at: t.opened_at, state: this.tixPick(t),
+            meta: {customer_id: t.cus && !t.cus.walkin && !t.cus.offline ? t.cus.id : 0, barber_id: t.barber || 0,
+                   label: this.tixLabel(t), total: t.total || 0,
+                   summary: t.lines.map(l => ((sv.find(x => x.id === l.sid) || {}).name || '') + (l.qty > 1 ? ' ×' + l.qty : '')).join(', ')}});
+          t.rev = r.rev; t.sig = sig; t.opened_at = r.opened_at;
+        }catch(e){
+          if (e.code === 'offline') break;
+          if (e.code === 'closed') this.tixGone(t, e.message);
+        }
+      }
+      this.tixStore();
+    }finally{
+      this._tixBusy = false;
+      if (this._tixAgain){ this._tixAgain = false; setTimeout(() => this.tixSync(), 300); }
+    }
+  },
+
+  /* Phiếu đã được tính tiền / huỷ ở máy khác. */
+  tixGone(t, msg){
+    this.tix = this.tix.filter(x => x !== t);
+    if (this.pos === t){
+      this.pos = null;
+      toast((this.tixLabel(t) + ': ' + (msg || 'phiếu đã đóng ở máy khác')), 'bad');
+      if (this.cur.name === 'pos'){ this.posReset(); this.drawPos(); }
+    }
+    this.tixStore();
+  },
+
+  /* Lấy phiếu đang mở trên máy chủ, ghép với phiếu trên máy này. */
+  async tixPull(quiet){
+    if (!API.token || API.isBarber()) return;
+    let r;
+    /* Lỗi thì thôi — bán hàng vẫn chạy với phiếu đang có trên máy. */
+    try{ r = await API.call('tickets'); }catch(e){ return; }
+    const thay = this.tixMerge(r.rows);
+    if (quiet && this.cur.name === 'pos'){
+      this.drawTixBar();
+      const dangGo = document.activeElement && document.activeElement.closest && document.activeElement.closest('.poswrap');
+      if (thay && !dangGo) this.drawPos();
+    }
+    this.tixSync();
+  },
+
+  /* Trả true nếu phiếu đang mở trên màn bị thay bằng bản mới từ máy khác. */
+  tixMerge(rows){
+    const thayCur = {v: false};
+    const daTra = new Set(this._paid.concat(this.queue.map(x => x.ref)));
+    const co = new Set();
+    rows.forEach(r => {
+      co.add(r.ref);
+      if (daTra.has(r.ref)) return;
+      let t = this.tix.find(x => x.ref === r.ref);
+      if (!t){
+        t = Object.assign(this.posBlank(), r.state, {ref: r.ref, rev: r.rev, opened_at: r.opened_at, total: r.total});
+        t.sig = this.tixSig(t);
+        this.tix.push(t);
+        return;
+      }
+      /* Bản máy chủ mới hơn và máy này không sửa gì dở → lấy bản máy chủ. */
+      if (r.rev > t.rev && this.tixSig(t) === t.sig){
+        Object.assign(t, r.state, {rev: r.rev, total: r.total});
+        t.sig = this.tixSig(t);
+        if (t === this.pos) thayCur.v = true;
+      }
+    });
+    /* Phiếu đã lên máy chủ mà giờ không còn mở → đã tính tiền / huỷ ở máy khác. */
+    this.tix.filter(t => t.rev > 0 && !co.has(t.ref)).forEach(t => this.tixGone(t, 'phiếu đã tính tiền hoặc bị huỷ ở máy khác'));
+    this.tix.sort((a, b) => a.opened_at - b.opened_at);
+    this.tixStore();
+    return thayCur.v;
+  },
+
+  drawTixBar(){ const b = $('#tixbar'); if (b) b.innerHTML = Views.posTix(this.tix, this.pos); },
 
   /* Cùng công thức với mhQuote (api/lib.php) — đây chỉ để hiện trước;
      máy chủ tính lại và từ chối nếu lệch. */
@@ -531,8 +713,11 @@ const App = {
     this.posNums();
     const y = window.scrollY;
     const f = document.activeElement && document.activeElement.id;
-    $('#view').innerHTML = Views.pos(this.pos, this.posData, this.quote());
+    const q = this.quote();
+    if (!this.pos.done) this.pos.total = q.total + this.pos.tipN;
+    $('#view').innerHTML = Views.pos(this.pos, this.posData, q);
     window.scrollTo(0, y);
+    this.tixTouch();
     if (f && /^pos/.test(f)){ const i = document.getElementById(f); if (i){ i.focus(); try{ i.setSelectionRange(i.value.length, i.value.length); }catch(e){} } }
   },
 
@@ -541,6 +726,8 @@ const App = {
   posLive(){
     this.posNums();
     const st = this.pos, q = this.quote(), tong = q.total + st.tipN;
+    st.total = tong;
+    this.tixTouch();
     const set = (sel, html) => { const e = $(sel); if (e) e.innerHTML = html; };
     set('#posTotal', tien(tong));
     set('#posSub', tien(q.subtotal));
@@ -560,6 +747,13 @@ const App = {
   },
 
   async posPick(id){
+    /* Khách này đã có phiếu đang mở (vd. ngồi chờ từ nãy) → mở phiếu đó,
+       không tạo phiếu thứ hai. */
+    const co = this.tix.find(t => t !== this.pos && t.cus && t.cus.id === id && !t.cus.walkin);
+    if (co){
+      toast('Khách này đang có phiếu — đã mở phiếu đó', 'ok');
+      return this.posSwitch(co.ref);
+    }
     const c = await API.call('customer_get', {id});
     const gifts = [];
     c.rewards.forEach(p => p.pending.forEach(e => gifts.push(e.gift)));
@@ -608,7 +802,8 @@ const App = {
       promo_id: st.promo && !this.promoBlock((this.posData.promos || []).find(p => p.id === st.promo) || {wd: [], svc: []}) ? st.promo : 0,
       mdisc_reason: st.mdReason,
       tip: st.tipN, pay_cash: cash, pay_transfer: tong - cash, note: st.note,
-      expect_total: q.total, date: API.isOwner() ? st.date : undefined, client_ref: st.ref, booking_id: st.booking || 0};
+      expect_total: q.total, date: API.isOwner() ? st.date : undefined, client_ref: st.ref, booking_id: st.booking || 0,
+      steps: st.steps || {}, rating: st.rating || 0, feedback: st.fb || ''};
     try{ r = await API.call('bill_create', payload); }
     catch(err){
       /* Mất mạng: lưu hoá đơn trên máy, có mạng tự gửi. Khách đã trả tiền
@@ -620,12 +815,45 @@ const App = {
       throw err;
     }
     st.done = r;
+    this.tixClosed(st);
     st.change = st.pay === 'cash' && st.givenN > tong ? st.givenN - tong : 0;
     if (r.new_rewards && r.new_rewards.length) toast('🎁 Khách vừa đạt quà: ' + r.new_rewards.map(x => x.gift).join(', '), 'ok');
     else toast('Đã thanh toán', 'ok');
     this.data.card = null;
     window.scrollTo(0, 0);
     this.drawPos();
+  },
+
+  stepsRead(){
+    const f = $('#stepsForm');
+    const dong = v => String(v || '').split('\n').map(x => x.trim()).filter(Boolean);
+    return {on: f.on.checked ? 1 : 0, steps: [...f.querySelectorAll('.stedit')].map(b => ({
+      id: b.querySelector('[name=sid]').value, name: b.querySelector('[name=name]').value, kind: b.querySelector('[name=kind]').value,
+      hint: b.querySelector('[name=hint]').value, opts: dong(b.querySelector('[name=opts]').value), reasons: dong(b.querySelector('[name=reasons]').value)}))};
+  },
+
+  async posCancel(st, ly){
+    if (st.rev > 0 || st.lines.length){
+      try{ await API.call('ticket_cancel', {ref: st.ref, reason: ly}); }
+      catch(e){
+        if (e.code === 'offline' && !st.rev){ /* chưa từng lên máy chủ — bỏ ở máy là đủ */ }
+        else throw e.code === 'offline' ? new Error('Mất mạng — có mạng lại rồi huỷ phiếu.') : e;
+      }
+    }
+    this.tix = this.tix.filter(t => t !== st);
+    this._paid.push(st.ref);
+    const con = this.tix.filter(t => this.tixHas(t));
+    if (con.length) this.pos = con[con.length - 1]; else this.posReset();
+    this.tixStore();
+    toast('Đã huỷ phiếu', 'ok');
+    return this.drawPos();
+  },
+
+  /* Phiếu vừa thanh toán: bỏ khỏi thanh phiếu (màn "Đã thanh toán" vẫn hiện). */
+  tixClosed(st){
+    this._paid.push(st.ref);
+    this.tix = this.tix.filter(t => t !== st);
+    this.tixStore();
   },
 
   posOffline(payload, tong, cash){
@@ -635,6 +863,7 @@ const App = {
     this.queue.push({ref: payload.client_ref, payload, at: Date.now(), status: 'wait', err: '', total: tong,
                      label: st.cus && !st.cus.walkin ? (st.cus.name || st.cus.phone) : 'Khách lẻ'});
     this.queueSave();
+    this.tixClosed(st);
     st.done = {offline: true, total: tong, tip: st.tipN, cash, transfer: tong - cash, label: this.queue[this.queue.length - 1].label,
                barber_name: tho ? tho.name : ''};
     st.change = st.pay === 'cash' && st.givenN > tong ? st.givenN - tong : 0;
@@ -764,6 +993,8 @@ const App = {
   /* Khách đến → màn Bán hàng điền sẵn khách, thợ, dịch vụ của lịch. */
   async bookToPos(b){
     if (b.status === 'booked') await API.call('book_status', {id: b.id, status: 'arrived'});
+    const co = this.tix.find(t => t.booking === b.id);
+    if (co){ this.pos = co; return this.go('pos'); }
     this.posReset();
     Object.assign(this.pos, {barber: b.barber_id, booking: b.id, bookingLabel: hm(b.start) + ' · ' + (b.name || ''),
                              lines: b.services.map(v => ({sid: v.id, qty: 1, price: 0}))});
@@ -980,6 +1211,8 @@ const App = {
         /* ----- bán hàng ----- */
         case 'sellFor': {
           const c = this.data.card;
+          const co = this.tix.find(t => t.cus && t.cus.id === c.customer.id && !t.cus.walkin);
+          if (co){ this.pos = co; toast('Khách này đang có phiếu — đã mở phiếu đó', 'ok'); return this.go('pos'); }
           this.posReset();
           this.pos.cus = {id: c.customer.id, name: c.customer.name, phone: c.customer.phone, tier: c.tier.tier,
                           cuts: c.stats.cuts, last_barber_id: c.last_barber_id,
@@ -1168,11 +1401,51 @@ const App = {
         /* await: trả thẳng promise thì lỗi máy chủ lọt khỏi try, quầy không
            thấy báo gì, nút kẹt ở mờ. */
         case 'posCheckout': return await this.posCheckout(el);
-        case 'posReset':
-          if (this.pos.lines.length && !this.pos.done && !this.hoiLai(el, 'Xoá thật?')) return;
+        /* Sửa quy trình phục vụ: đọc ô đang gõ vào trước rồi mới thêm / bớt / đổi chỗ. */
+        case 'stEdAdd': case 'stEdDel': case 'stEdMove': {
+          const ed = this.stepsRead();
+          const i = Number(el.dataset.i);
+          if (act === 'stEdAdd') ed.steps.push({id: '', name: '', kind: 'check', opts: [], reasons: [], hint: ''});
+          if (act === 'stEdDel') ed.steps.splice(i, 1);
+          if (act === 'stEdMove'){ const j = i + Number(el.dataset.d); [ed.steps[i], ed.steps[j]] = [ed.steps[j], ed.steps[i]]; }
+          this.cur.ed = ed;
+          return this.render();
+        }
+        /* Khách tiếp theo vào: mở phiếu mới, phiếu đang làm nằm lại trên thanh phiếu. */
+        case 'posNext':
           this.posReset();
-          await this.render();
+          window.scrollTo(0, 0);
+          return this.drawPos();
+        case 'tixGo': return this.posSwitch(el.dataset.ref);
+        /* Huỷ phiếu: đã có món thì phải ghi lý do (chủ xem trong Sổ ngày). */
+        case 'posCancel': {
+          const st = this.pos;
+          if (st.lines.length){ st.cancelAsk = !st.cancelAsk; return this.drawPos(); }
+          if (!this.hoiLai(el, 'Huỷ phiếu?')) return;
+          return await this.posCancel(st, '');
+        }
+        case 'posCancelGo': {
+          const ly = (($('#posCancelWhy') || {}).value || '').trim();
+          if (ly.length < 3) return toast('Ghi lý do huỷ phiếu (vd. khách đổi ý về, mở nhầm).', 'bad');
+          return await this.posCancel(this.pos, ly);
+        }
+        /* Quy trình phục vụ. */
+        case 'stDo': case 'stSkip': case 'stWhy': case 'stRate': {
+          const st = this.pos, k = el.dataset.id, v = el.dataset.v || '', cu = st.steps[k];
+          if (act === 'stDo') st.steps[k] = cu && cu.st === 'done' && (cu.opt || '') === v ? undefined : {st: 'done', opt: v};
+          if (act === 'stSkip') st.steps[k] = cu && cu.st === 'skip' ? undefined : {st: 'skip', reason: ''};
+          if (act === 'stWhy') st.steps[k] = {st: 'skip', reason: cu && cu.reason === v ? '' : v};
+          if (act === 'stRate'){
+            const n = Number(v);
+            if (cu && cu.st === 'done' && st.rating === n){ st.steps[k] = undefined; st.rating = 0; }
+            else { st.steps[k] = {st: 'done'}; st.rating = n; }
+          }
+          if (!st.steps[k]) delete st.steps[k];
+          if (act === 'stSkip' && st.steps[k] && (this.posData.steps.steps.find(x => x.id === k) || {}).kind === 'rating') st.rating = 0;
+          this.drawPos();
+          if (act === 'stRate' && st.rating && st.rating <= 3){ const i = $('#posFb'); if (i) i.focus(); }
           return;
+        }
         case 'printBill': {
           const v = this.findBill(id);
           if (v) this.printHtml(Views.receipt(v, this.shop));
@@ -1315,11 +1588,17 @@ const App = {
         }
         case 'logout':
           if (this.queue.length) return toast(`Còn ${this.queue.length} hoá đơn lưu lúc mất mạng chưa gửi — gửi xong mới đăng xuất.`, 'bad');
+          if (this.tix.some(t => this.tixHas(t) && this.tixSig(t) !== t.sig)) {
+            this.tixSync();
+            return toast('Còn phiếu khách chưa lưu lên máy chủ (mất mạng?) — đợi có mạng rồi đăng xuất.', 'bad');
+          }
           try{ await API.call('logout'); }catch(err){}
           API.clear();
           /* Máy quầy dùng chung: chủ đăng xuất xong thì danh sách khách (có
              số điện thoại đầy đủ) không được nằm lại trong bộ nhớ trang. */
           this.today = ''; this.data = {}; this.services = null; this.barbers = null; this.pos = null; this.posData = {};
+          this.tix = []; this._paid = [];
+          try{ localStorage.removeItem('memberhub.tix'); localStorage.removeItem('memberhub.tixcur'); }catch(e){}
           this.look = {q: '', mode: 'num', rows: null, err: ''};
           return this.go('pos');
 
@@ -1704,6 +1983,12 @@ const App = {
           if (o) o.value = soTien(cu.price);
         }
       }
+      if (t.dataset.streason !== undefined){
+        const x = this.pos.steps[t.dataset.streason];
+        if (x && x.st === 'skip') x.reason = t.value;
+        document.querySelectorAll(`[data-act="stWhy"][data-id="${t.dataset.streason}"]`).forEach(b => b.classList.toggle('on', b.dataset.v === t.value));
+      }
+      if (t.id === 'posFb') this.pos.fb = t.value;
       const k = {posTip: 'tip', posGiven: 'given', posCashPart: 'cashPart', posMdReason: 'mdReason', posNote: 'note'}[t.id];
       if (k) this.pos[k] = t.value;
       return this.posLive();
@@ -1715,6 +2000,8 @@ const App = {
     const t = e.target;
     if (t.id === 'kvFile' && t.files.length) return this.importFiles(t.files);
     if (t.id === 'dayPick'){ this.cur.date = t.value; return this.render(); }
+    if (t.id === 'svcMonth' && t.value){ this.svcMonth = t.value; return this.render(); }
+    if (t.name === 'kind' && t.closest('#stepsForm')){ this.cur.ed = this.stepsRead(); return this.render(); }
     if (t.id === 'schedDate' && t.value){ Object.assign(this.sched, {date: t.value, sel: 0, form: null, off: null}); return this.render(); }
     if (/^bk(Dur|Date|Time)$/.test(t.id) && this.sched.form){
       const f = this.sched.form;
@@ -1882,6 +2169,15 @@ const App = {
                                                   start: p(v.start) ?? 0, end: p(v.end) ?? 1440, note: v.note});
         toast(r.clash ? `Đã lưu — ${r.clash} lịch hẹn rơi vào giờ nghỉ, nhớ dời / báo khách` : 'Đã lưu giờ nghỉ', r.clash ? 'bad' : 'ok');
         this.sched.off = null; this.sched.date = v.date;
+        return this.render();
+      }
+      if (f.id === 'stepsForm'){
+        const ed = this.stepsRead();
+        if (ed.steps.some(x => !x.name.trim())) return toast('Bước nào cũng phải có tên (bước thừa thì bấm × để bỏ).', 'bad');
+        const r = await API.call('steps_save', ed);
+        this.cur.ed = r.cfg;
+        if (this.posData) this.posData.steps = r.cfg;
+        toast(r.cfg.on ? 'Đã lưu — quầy tải lại màn Bán hàng là thấy' : 'Đã lưu — quy trình đang TẮT', 'ok');
         return this.render();
       }
       if (f.id === 'bookSetForm'){

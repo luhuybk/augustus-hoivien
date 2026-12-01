@@ -148,6 +148,9 @@ CREATE TABLE IF NOT EXISTS visits (
   mdisc_note  TEXT    NOT NULL DEFAULT '',   -- lý do giảm thêm, bắt buộc khi mdisc > 0
   client_ref  TEXT,                          -- mã máy quầy sinh cho mỗi hoá đơn: gửi lại không tạo hai lần
   promo_id    INTEGER,                       -- khuyến mãi đã thật sự áp (để chặn "mỗi khách một lần")
+  steps       TEXT    NOT NULL DEFAULT '',   -- quy trình phục vụ: JSON [{id,name,st:'done'|'skip',opt,reason}]
+  rating      INTEGER,                       -- khách chấm 1–5 lúc cuối buổi (NULL = không hỏi)
+  feedback    TEXT    NOT NULL DEFAULT '',   -- khách góp ý gì
   source      TEXT    NOT NULL DEFAULT 'counter',
   kv_invoice  TEXT,                          -- mã hoá đơn KiotViet đã khớp
   flags       TEXT    NOT NULL DEFAULT '',   -- NO_INVOICE: đối soát không thấy hoá đơn
@@ -481,3 +484,36 @@ CREATE TABLE IF NOT EXISTS notice_reads (
   read_at     INTEGER NOT NULL,
   PRIMARY KEY (notice_id, user_id)
 );
+
+/* ---------------- phiếu khách đang trong tiệm ----------------
+
+   Khách vào → quầy mở phiếu (chọn khách, thợ, mời nước…) rồi mở phiếu
+   khác cho khách sau; làm xong mới vào phiếu đó tính tiền. Phiếu lưu ở
+   máy chủ để máy khác (điện thoại chủ) cùng thấy, tải lại trang không mất,
+   và phiếu bị huỷ vẫn còn dấu vết (ai huỷ, lý do) cho chủ soát.
+
+   state là nguyên trạng hoá đơn đang lập ở máy quầy (JSON) — máy chủ không
+   tính tiền từ đây, tiền vẫn tính lại ở bill_create. Lưu đè theo rev: máy
+   nào lưu sau thì thắng. ref = client_ref của hoá đơn khi thanh toán. */
+CREATE TABLE IF NOT EXISTS tickets (
+  id          INTEGER PRIMARY KEY,
+  ref         TEXT    NOT NULL UNIQUE,
+  status      TEXT    NOT NULL DEFAULT 'open',   -- open | paid | cancelled
+  open_date   TEXT    NOT NULL,
+  opened_at   INTEGER NOT NULL,
+  opened_by   INTEGER,
+  updated_at  INTEGER NOT NULL,
+  updated_by  INTEGER,
+  rev         INTEGER NOT NULL DEFAULT 1,
+  customer_id INTEGER,
+  barber_id   INTEGER,
+  label       TEXT    NOT NULL DEFAULT '',
+  summary     TEXT    NOT NULL DEFAULT '',
+  total       INTEGER NOT NULL DEFAULT 0,
+  state       TEXT    NOT NULL DEFAULT '{}',
+  visit_id    INTEGER,
+  closed_at   INTEGER,
+  closed_by   INTEGER,
+  cancel_note TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_ticket_status ON tickets(status, open_date);

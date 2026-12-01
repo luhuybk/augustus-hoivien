@@ -105,11 +105,68 @@ function barberProgress(int $bid, string $m): array {
   $st = db()->prepare('SELECT COUNT(*) n, COALESCE(SUM(amount), 0) s FROM visits WHERE void_at IS NULL AND barber_id = ? AND visit_date BETWEEN ? AND ?');
   $st->execute([$bid, $dauTruoc, $cuoi]);
   $truoc = $st->fetch();
+  $st = db()->prepare("SELECT COUNT(rating) n, AVG(rating) a FROM visits WHERE void_at IS NULL AND barber_id = ? AND visit_date LIKE ?");
+  $st->execute([$bid, $m . '-%']);
+  $diem = $st->fetch();
   return ['month' => $m, 'day' => $ngay, 'days' => $soNgay,
+          'rating' => ['n' => (int)$diem['n'], 'avg' => $diem['n'] ? round((float)$diem['a'], 1) : null],
           'bills' => $p ? $p['bills'] : 0, 'revenue' => $p ? $p['revenue'] : 0,
           'kpi_now' => $p ? $p['kpi_now'] : ['cuts' => 0, 'combo' => 0, 'chem' => 0, 'prod' => 0],
           'kpi' => $p ? $p['kpi'] : null,
           'prev' => ['bills' => (int)$truoc['n'], 'revenue' => (int)$truoc['s'], 'to' => $cuoi]];
+}
+
+/* Quy trình phục vụ & cảm nhận khách trong khoảng ngày: mỗi bước làm /
+   bỏ bao nhiêu lần (lý do gì, mời món gì), điểm trung bình theo thợ, ai
+   hay bỏ bước, góp ý của khách, phiếu bị huỷ. */
+function serviceReport(string $from, string $to): array {
+  $st = db()->prepare("SELECT v.id, v.visit_date, v.visit_time, v.steps, v.rating, v.feedback, v.barber_id, v.customer_id,
+                              c.name AS cname, b.name AS bname, u.name AS uname, v.created_by
+                         FROM visits v LEFT JOIN customers c ON c.id = v.customer_id LEFT JOIN barbers b ON b.id = v.barber_id
+                    LEFT JOIN users u ON u.id = v.created_by
+                        WHERE v.void_at IS NULL AND v.visit_date BETWEEN ? AND ? AND v.steps <> ''
+                        ORDER BY v.visit_date DESC, v.visit_time DESC, v.id DESC");
+  $st->execute([$from, $to]);
+  $buoc = []; $thu = []; $tho = []; $gopY = []; $dist = [0, 0, 0, 0, 0]; $n = 0; $tongDiem = 0; $soDiem = 0;
+  foreach ($st->fetchAll() as $v) {
+    $n++;
+    $ds = json_decode($v['steps'], true) ?: [];
+    $bo = 0;
+    foreach ($ds as $x) {
+      $k = $x['id'];
+      if (!isset($buoc[$k])) $buoc[$k] = ['id' => $k, 'name' => $x['name'], 'done' => 0, 'skip' => 0, 'opts' => [], 'reasons' => []];
+      if ($x['st'] === 'done') {
+        $buoc[$k]['done']++;
+        if ($x['opt'] !== '') $buoc[$k]['opts'][$x['opt']] = ($buoc[$k]['opts'][$x['opt']] ?? 0) + 1;
+      } else {
+        $buoc[$k]['skip']++; $bo++;
+        $buoc[$k]['reasons'][$x['reason']] = ($buoc[$k]['reasons'][$x['reason']] ?? 0) + 1;
+      }
+    }
+    $uk = $v['uname'] ?? '—';
+    if (!isset($thu[$uk])) $thu[$uk] = ['name' => $uk, 'bills' => 0, 'skips' => 0];
+    $thu[$uk]['bills']++; $thu[$uk]['skips'] += $bo;
+    if ($v['rating'] !== null) {
+      $d = (int)$v['rating'];
+      $dist[$d - 1]++; $tongDiem += $d; $soDiem++;
+      $bk = $v['bname'] ?? 'Chưa ghi thợ';
+      if (!isset($tho[$bk])) $tho[$bk] = ['name' => $bk, 'n' => 0, 'sum' => 0, 'low' => 0];
+      $tho[$bk]['n']++; $tho[$bk]['sum'] += $d; if ($d <= 3) $tho[$bk]['low']++;
+    }
+    if ($v['feedback'] !== '' && count($gopY) < 40)
+      $gopY[] = ['id' => (int)$v['id'], 'date' => $v['visit_date'], 'time' => $v['visit_time'], 'rating' => $v['rating'] !== null ? (int)$v['rating'] : null,
+                 'feedback' => $v['feedback'], 'customer' => $v['cname'], 'customer_id' => $v['customer_id'] !== null ? (int)$v['customer_id'] : null,
+                 'barber' => $v['bname']];
+  }
+  $xep = function (array $a) { arsort($a); $ra = []; foreach ($a as $k => $c) $ra[] = [$k, $c]; return $ra; };
+  foreach ($buoc as &$b) { $b['opts'] = $xep($b['opts']); $b['reasons'] = $xep($b['reasons']); }
+  unset($b);
+  $huy = array_map(function ($t) { return mhTicketRow($t, false); },
+                   mhTickets("t.status = 'cancelled' AND t.open_date BETWEEN ? AND ?", [$from, $to]));
+  return ['from' => $from, 'to' => $to, 'bills' => $n, 'steps' => array_values($buoc),
+          'rating' => ['n' => $soDiem, 'avg' => $soDiem ? round($tongDiem / $soDiem, 2) : null, 'dist' => $dist],
+          'by_barber' => array_values(array_map(function ($t) { return ['name' => $t['name'], 'n' => $t['n'], 'low' => $t['low'], 'avg' => round($t['sum'] / $t['n'], 2)]; }, $tho)),
+          'by_user' => array_values($thu), 'comments' => $gopY, 'cancelled' => array_reverse($huy)];
 }
 
 /* Khuyến mãi gửi cho màn bán hàng / bảng tin — đủ để tự kiểm điều kiện. */
@@ -423,7 +480,7 @@ case 'pos_init': {
        'barbers' => array_map(function ($b) { return ['id' => $b['id'], 'name' => $b['name']]; }, mhBarbers(true)),
        'promos' => array_map('promoPublic', mhPromos(true)),
        'groups' => mhGroups(), 'round' => mhRoundCfg(), 'today' => mhToday(), 'tier_disc' => mhTierDiscOn(),
-       'product_names' => mhProductNames(),
+       'product_names' => mhProductNames(), 'steps' => mhStepsCfg(),
        /* Lịch hẹn hôm nay chưa xong — hiện đầu màn bán hàng, bấm "Khách đến"
           là điền sẵn khách, thợ, dịch vụ. */
        'bookings' => (function () use ($owner) {
@@ -442,6 +499,7 @@ case 'bill_create': {
   if ($ref !== null) {
     $st = db()->prepare('SELECT id, customer_id FROM visits WHERE client_ref = ?'); $st->execute([$ref]);
     if ($cu = $st->fetch()) {
+      mhTicketPaid($ref, (int)$cu['id'], $u['id']);
       $bill = mhVisitList('v.id = ?', [(int)$cu['id']], 1)[0];
       if (!$owner) $bill['customer_phone'] = mhMask((string)$bill['customer_phone']);
       out(['ok' => true, 'bill' => $bill, 'new_rewards' => [], 'pending' => 0, 'repeat' => true]);
@@ -513,6 +571,16 @@ case 'bill_create': {
     if ($s['kind'] === 'cut' && !$guest) $coCat = true;
   }
 
+  /* Quy trình phục vụ: hoá đơn có dịch vụ (không chỉ mua sản phẩm) phải
+     đánh dấu đủ các bước — đã làm, hoặc không làm kèm lý do. Hoá đơn lưu
+     lúc mất mạng và chủ ghi bù ngày cũ thì thiếu bước vẫn cho qua. */
+  $buoc = [[], null, ''];
+  $qt = mhStepsCfg();
+  if ($qt['on'] && $qt['steps'] && array_filter($lines, function ($l) { return $l['svc']['kind'] !== 'product'; })) {
+    $buoc = mhStepsCheck($qt, inp('steps'), inp('rating'), (string)inp('feedback', ''), !$offAt && !($owner && $date < mhToday()));
+    if (is_string($buoc)) out(['ok' => false, 'code' => 'steps', 'error' => $buoc . ' (Không thấy mục "Phục vụ" thì tải lại trang.)'], 400);
+  }
+
   /* Thợ: quầy bắt buộc chọn khi quán đã khai thợ — lương tính theo đây. */
   $bid = (int)inp('barber_id', 0) ?: null;
   if ($bid !== null && !in_array($bid, array_column(mhBarbers(), 'id'), true))
@@ -577,12 +645,14 @@ case 'bill_create': {
   $pdo = db();
   $pdo->beginTransaction();
   $pdo->prepare('INSERT INTO visits (customer_id, visit_date, visit_time, amount, subtotal, discount, disc_note, tip,
-                                     pay_cash, pay_transfer, mdisc, mdisc_note, source, note, barber_id, created_at, created_by, client_ref, promo_id)
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+                                     pay_cash, pay_transfer, mdisc, mdisc_note, source, note, barber_id, created_at, created_by, client_ref, promo_id,
+                                     steps, rating, feedback)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
       ->execute([$cid, $date, $offAt ? date('H:i', $offAt) : ($date === mhToday() ? date('H:i') : ''), $q['total'], $q['subtotal'], $q['discount'],
                  $ghiChuGiam, $tip, $cash, $ck, $q['mdisc'], $lyDo, $owner ? 'owner' : 'counter',
                  mb_substr(trim((string)inp('note', '')), 0, 300), $bid, time(), $u['id'], $ref,
-                 $promo && $q['promo_used'] ? $promo['id'] : null]);
+                 $promo && $q['promo_used'] ? $promo['id'] : null,
+                 $buoc[0] ? json_encode($buoc[0], JSON_UNESCAPED_UNICODE) : '', $buoc[1], $buoc[2]]);
   $vid = (int)$pdo->lastInsertId();
   $ins = $pdo->prepare('INSERT INTO visit_items (visit_id, service_id, name, kind, qty, price, list_price, disc, mdisc, detail, guest, barber_id)
                          VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
@@ -590,6 +660,7 @@ case 'bill_create': {
     $ins->execute([$vid, $l['svc']['id'], $l['svc']['name'], $l['svc']['kind'], $l['qty'],
                    $q['lines'][$i]['net'], $l['unit'], $q['lines'][$i]['disc'], $q['lines'][$i]['mdisc'], $l['detail'],
                    $l['guest'], $l['barber_id'] !== null && $l['barber_id'] !== $bid ? $l['barber_id'] : null]);
+  if ($ref !== null) mhTicketPaid($ref, $vid, $u['id']);
   $pdo->commit();
   if ($offAt) mhAddFlag($vid, 'OFFLINE');
 
@@ -612,6 +683,111 @@ case 'bill_create': {
     if (mhBdayState($c, mhTierOf($stt['cuts'], $stt['spend'], mhTiers())['tier'], isset(mhBdayGivenThisYear()[$cid]))['pending']) $choQua++;
   }
   out(['ok' => true, 'bill' => $bill, 'new_rewards' => $moi, 'pending' => $choQua]);
+}
+
+/* ===== phiếu khách đang trong tiệm (nhiều hoá đơn cùng lúc) ===== */
+
+/* Phiếu đang mở — mọi máy quầy / chủ cùng thấy. Phiếu mở từ hôm trước
+   mà quên chưa tính tiền vẫn hiện (kèm ngày) để quầy xử lý. */
+case 'tickets': {
+  mhRequireUser();
+  out(['ok' => true, 'rows' => array_map('mhTicketRow', mhTickets("t.status = 'open'", [])), 'now' => time()]);
+}
+
+/* Lưu phiếu: máy quầy gửi nguyên trạng hoá đơn đang lập. Phiếu đã tính tiền
+   / đã huỷ (ở máy khác) thì báo 'closed' để máy này bỏ phiếu đó đi. */
+case 'ticket_save': {
+  $u = mhRequireUser();
+  $ref = (string)inp('ref', '');
+  if (!preg_match('/^[A-Za-z0-9_-]{8,40}$/', $ref)) out(['ok' => false, 'error' => 'Mã phiếu không hợp lệ.'], 400);
+  $state = inp('state', []);
+  if (!is_array($state)) out(['ok' => false, 'error' => 'Phiếu không hợp lệ.'], 400);
+  $json = json_encode($state, JSON_UNESCAPED_UNICODE);
+  if (strlen($json) > 40000) out(['ok' => false, 'error' => 'Phiếu dài quá.'], 400);
+  $m = inp('meta', []); $m = is_array($m) ? $m : [];
+  $cid = (int)($m['customer_id'] ?? 0) ?: null;
+  if ($cid && !mhCustomerRow($cid)) $cid = null;
+  $bid = (int)($m['barber_id'] ?? 0) ?: null;
+  $nhan = mb_substr(trim((string)($m['label'] ?? '')), 0, 80);
+  $tom = mb_substr(trim((string)($m['summary'] ?? '')), 0, 200);
+  $tong = max(0, min(100000000, (int)($m['total'] ?? 0)));
+  $st = db()->prepare('SELECT * FROM tickets WHERE ref = ?'); $st->execute([$ref]);
+  $cu = $st->fetch();
+  if ($cu && $cu['status'] !== 'open')
+    out(['ok' => false, 'code' => 'closed', 'status' => $cu['status'],
+         'error' => $cu['status'] === 'paid' ? 'Phiếu này đã tính tiền ở máy khác.' : 'Phiếu này đã bị huỷ ở máy khác.'], 409);
+  $now = time();
+  if ($cu) {
+    db()->prepare('UPDATE tickets SET state = ?, rev = rev + 1, updated_at = ?, updated_by = ?, customer_id = ?, barber_id = ?,
+                                      label = ?, summary = ?, total = ? WHERE id = ?')
+        ->execute([$json, $now, $u['id'], $cid, $bid, $nhan, $tom, $tong, $cu['id']]);
+    $rev = (int)$cu['rev'] + 1; $mo = (int)$cu['opened_at'];
+  } else {
+    /* Giờ mở phiếu lấy theo máy quầy (phiếu mở lúc mất mạng gửi lên sau)
+       nhưng không cho lệch quá 12 tiếng. */
+    $mo = (int)inp('opened_at', 0);
+    if ($mo < $now - 12 * 3600 || $mo > $now + 300) $mo = $now;
+    db()->prepare('INSERT INTO tickets (ref, open_date, opened_at, opened_by, updated_at, updated_by, customer_id, barber_id,
+                                        label, summary, total, state) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+        ->execute([$ref, mhToday($mo), $mo, $u['id'], $now, $u['id'], $cid, $bid, $nhan, $tom, $tong, $json]);
+    $rev = 1;
+  }
+  out(['ok' => true, 'rev' => $rev, 'opened_at' => $mo]);
+}
+
+/* Huỷ phiếu (khách bỏ về, mở nhầm). Phiếu đã có món thì phải ghi lý do —
+   chủ xem lại trong Sổ ngày, tránh thu tiền rồi xoá phiếu. */
+case 'ticket_cancel': {
+  $u = mhRequireUser();
+  $ref = (string)inp('ref', '');
+  $st = db()->prepare('SELECT * FROM tickets WHERE ref = ?'); $st->execute([$ref]);
+  $t = $st->fetch();
+  if (!$t || $t['status'] !== 'open') out(['ok' => true]);
+  $ly = mb_substr(trim(preg_replace('/\s+/u', ' ', (string)inp('reason', ''))), 0, 200);
+  $state = json_decode($t['state'], true) ?: [];
+  if (!empty($state['lines']) && mb_strlen($ly) < 3)
+    out(['ok' => false, 'error' => 'Phiếu đã có dịch vụ — ghi lý do huỷ (vd. "khách đổi ý về", "mở nhầm").'], 400);
+  db()->prepare("UPDATE tickets SET status = 'cancelled', closed_at = ?, closed_by = ?, cancel_note = ? WHERE id = ?")
+      ->execute([time(), $u['id'], $ly, $t['id']]);
+  mhAudit($u['id'], 'ticket_cancel', ($t['label'] ?: 'phiếu') . ($t['summary'] !== '' ? ' · ' . $t['summary'] : '')
+          . ($t['total'] ? ' · ' . $t['total'] : '') . ($ly !== '' ? ' · lý do: ' . $ly : ''));
+  out(['ok' => true]);
+}
+
+/* Thiết lập quy trình phục vụ. */
+case 'steps_save': {
+  $u = mhRequireOwner();
+  $ds = inp('steps', []);
+  if (!is_array($ds) || count($ds) > 12) out(['ok' => false, 'error' => 'Tối đa 12 bước.'], 400);
+  $dong = function ($v, int $n) {
+    $a = is_array($v) ? $v : preg_split('/\r?\n/', (string)$v);
+    $a = array_values(array_unique(array_filter(array_map(function ($x) { return mb_substr(trim((string)$x), 0, 60); }, $a), 'strlen')));
+    return array_slice($a, 0, $n);
+  };
+  $ra = []; $ids = []; $coDiem = false;
+  foreach ($ds as $x) {
+    $ten = mb_substr(trim((string)($x['name'] ?? '')), 0, 60);
+    if ($ten === '') continue;
+    $kind = in_array($x['kind'] ?? '', MH_STEP_KINDS, true) ? $x['kind'] : 'check';
+    if ($kind === 'rating') { if ($coDiem) out(['ok' => false, 'error' => 'Chỉ một bước hỏi khách chấm điểm.'], 400); $coDiem = true; }
+    $id = preg_match('/^[a-z0-9]{1,12}$/', (string)($x['id'] ?? '')) ? $x['id'] : '';
+    while ($id === '' || isset($ids[$id])) $id = 's' . substr(bin2hex(random_bytes(4)), 0, 6);
+    $ids[$id] = 1;
+    $ra[] = ['id' => $id, 'name' => $ten, 'kind' => $kind, 'opts' => $kind === 'check' ? $dong($x['opts'] ?? [], 8) : [],
+             'reasons' => $dong($x['reasons'] ?? [], 8), 'hint' => mb_substr(trim((string)($x['hint'] ?? '')), 0, 160)];
+  }
+  $cfg = ['on' => inp('on') ? 1 : 0, 'steps' => $ra];
+  db()->prepare('INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      ->execute(['svc_steps', json_encode($cfg, JSON_UNESCAPED_UNICODE)]);
+  mhAudit($u['id'], 'steps_save', ($cfg['on'] ? 'bật' : 'tắt') . ' · ' . implode(', ', array_column($ra, 'name')));
+  out(['ok' => true, 'cfg' => $cfg]);
+}
+
+/* Báo cáo quy trình & cảm nhận khách trong khoảng ngày. */
+case 'steps_report': {
+  mhRequireOwner();
+  $m = preg_match('/^\d{4}-\d{2}$/', (string)inp('month', '')) ? inp('month') : substr(mhToday(), 0, 7);
+  out(['ok' => true] + serviceReport($m . '-01', date('Y-m-t', strtotime($m . '-01'))) + ['month' => $m, 'cfg' => mhStepsCfg()]);
 }
 
 /* Huỷ lượt: quầy chỉ huỷ được lượt chính mình vừa ghi, trong vài phút.
@@ -1360,7 +1536,12 @@ case 'day': {
                          LEFT JOIN users u ON u.id = r.created_by LEFT JOIN users ru ON ru.id = r.resolved_by
                         WHERE r.visit_id IS NULL AND r.report_date = ? ORDER BY r.id');
   $st->execute([$date]);
+  /* Phiếu bị huỷ trong ngày (chủ soát) và phiếu còn mở chưa tính tiền. */
+  $phieuHuy = $owner ? array_map(function ($t) { return mhTicketRow($t, false); },
+                                 mhTickets("t.status = 'cancelled' AND t.open_date = ?", [$date])) : [];
+  $phieuMo = array_map(function ($t) { return mhTicketRow($t, false); }, mhTickets("t.status = 'open' AND t.open_date <= ?", [$date]));
   out(['ok' => true, 'date' => $date, 'visits' => $visits, 'gifts' => $gifts, 'moves' => $moves, 'close' => $close,
+       'tickets_cancelled' => $phieuHuy, 'tickets_open' => $date === mhToday() ? $phieuMo : [],
        'missing_reports' => array_map('mhReportRow', $st->fetchAll()),
        'prev_keep' => $truoc ? (int)$truoc['keep'] : null, 'prev_date' => $truoc ? $truoc['close_date'] : null,
        'shift' => mhShiftCalc($date, $close ? (int)$close['opening'] : ($truoc ? (int)$truoc['keep'] : 0)),
@@ -1644,7 +1825,14 @@ case 'dashboard': {
        'reports_open' => (int)db()->query("SELECT COUNT(*) FROM bill_reports WHERE status = 'open'")->fetchColumn(),
        'bookings_today' => (int)$q("SELECT COUNT(*) n FROM bookings WHERE book_date = ? AND status IN ('booked','arrived','done')", [$today])['n'],
        'unconfirmed' => (int)$q("SELECT COUNT(*) n FROM bookings WHERE confirmed = 0 AND status = 'booked' AND book_date >= ?", [$today])['n'],
-       'tasks_week' => taskWeek(), 'charts' => dashCharts($today)]);
+       'tasks_week' => taskWeek(), 'charts' => dashCharts($today),
+       'svc' => (function () use ($month) {
+         $r = serviceReport($month . '-01', $month . '-31');
+         $lam = array_sum(array_column($r['steps'], 'done')); $bo = array_sum(array_column($r['steps'], 'skip'));
+         return ['bills' => $r['bills'], 'done' => $lam, 'skip' => $bo, 'rating' => $r['rating'],
+                 'low' => count(array_filter($r['comments'], function ($c) { return $c['rating'] !== null && $c['rating'] <= 3; })),
+                 'cancelled' => count($r['cancelled']), 'on' => mhStepsCfg()['on']];
+       })()]);
 }
 
 /* ===== nhập file KiotViet =====
