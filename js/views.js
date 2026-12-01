@@ -142,6 +142,12 @@ function tierPanel(tiers, counts, active, clickable){
   }).join('')}</div>`;
 }
 
+/* Khách chấm cảm nhận 1–5. */
+const MAT = ['', '😞', '😕', '😐', '🙂', '😍'];
+const diemTxt = n => n == null ? '—' : String(n).replace('.', ',');
+/* Phút từ lúc mở phiếu: 12' · 1g05. */
+const phutTu = t => { const p = Math.max(0, Math.floor((Date.now() / 1000 - t) / 60)); return p < 60 ? p + "'" : Math.floor(p / 60) + 'g' + String(p % 60).padStart(2, '0'); };
+
 const Views = {
 
   login(shop){
@@ -424,6 +430,7 @@ const Views = {
   pos(st, data, q){
     const owner = API.isOwner();
     if (st.done) return this.posDone(st);
+    const cfgQt = data.steps && data.steps.on && data.steps.steps.length ? data.steps : null;
     const sv = data.services || [];
     const coTho = (data.barbers || []).length > 0;
     const can = this.posMissing(st, data, q);
@@ -511,6 +518,7 @@ const Views = {
       ${head('Bán hàng', false, owner ? `<input type="date" id="posDate" class="inp" style="width:auto;padding:8px" value="${esc(st.date || App.today)}" max="${esc(App.today)}" title="Chủ quán ghi bù ngày cũ được">` : '')}
       <div id="qbar">${this.queueBar(App.queue, App.qOpen)}</div>
       ${this.noticeBar()}
+      <div id="tixbar">${this.posTix(App.tix, st)}</div>
       ${st.booking ? `<p class="note" style="margin-top:-4px">📅 Tính tiền cho lịch hẹn ${esc(st.bookingLabel || '')} — thanh toán xong lịch tự đánh dấu "đã tính tiền".</p>`
                    : this.posBookings(data.bookings, data.barbers || [])}
       <div class="posgrid"><div>
@@ -528,6 +536,7 @@ const Views = {
                 <b>${esc(s.name)}${s.note ? ' <i class="ti">i</i>' : ''}</b><span>${s.price ? tien(s.price) : 'nhập giá'}${n ? ` · <b style="display:inline">×${n}</b>` : ''}</span></button>`;
             }).join('')}</div>`).join('') : '<div class="dim">Chưa có dịch vụ nào. Chủ quán thêm ở Thiết lập → Dịch vụ.</div>'}
         </div>
+        ${cfgQt ? this.posSteps(st, cfgQt) : ''}
       </div><div class="posright">
         <div class="card bill">
           <h3>Hoá đơn</h3>
@@ -552,7 +561,12 @@ const Views = {
           <input class="inp" id="posNote" placeholder="Ghi chú (không bắt buộc)" value="${esc(st.note || '')}" style="margin-top:10px">
           <p class="dim" id="posWarn" style="margin:10px 0 0;color:var(--warn)${can ? '' : ';display:none'}">${esc(can)}</p>
           <button class="btn pri" data-act="posCheckout" style="margin-top:12px" ${can ? 'disabled' : ''}>Thanh toán ${tien(tongTra)}</button>
-          ${st.lines.length || st.cus ? `<button class="link" data-act="posReset" style="margin-top:8px">Xoá hoá đơn đang lập</button>` : ''}
+          ${App.tixHas(st) ? `<button class="btn" data-act="posNext" style="margin-top:8px">+ Khách khác vào — mở phiếu mới <span class="dim" style="font-weight:400">(phiếu này giữ nguyên)</span></button>` : ''}
+          ${st.cancelAsk ? `<div class="cancelbox"><b>Huỷ phiếu này?</b> Phiếu đã có dịch vụ — ghi lý do, chủ quán xem lại trong Sổ ngày.
+              <input class="inp" id="posCancelWhy" placeholder="vd. khách đổi ý về, mở nhầm phiếu" autocomplete="off">
+              <div class="row" style="gap:8px;margin-top:8px"><button class="btn sm bad" data-act="posCancelGo">Huỷ phiếu</button>
+                <button class="btn sm" data-act="posCancel">Thôi</button></div></div>`
+            : App.tixHas(st) ? `<button class="link" data-act="posCancel" style="margin-top:8px">Huỷ phiếu này</button>` : ''}
         </div>
       </div></div>
     </div>`;
@@ -570,6 +584,8 @@ const Views = {
       if (s && !s.price && !(l.price >= 1000)) return 'Nhập giá cho ' + s.name + '.';
     }
     if (q.mdisc > 0 && String(st.mdReason || '').trim().length < 3) return 'Ghi lý do giảm thêm.';
+    const qt = this.posStepsLeft(st, data);
+    if (qt) return qt;
     if (!st.pay) return 'Chọn cách khách trả tiền.';
     const tong = q.total + st.tipN;
     if (st.pay === 'mix' && !(st.cashPartN > 0 && st.cashPartN < tong)) return 'Nhập phần tiền mặt (nhỏ hơn tổng).';
@@ -599,6 +615,7 @@ const Views = {
   posDone(st){
     const r = st.done, v = r.bill;
     if (r.offline) return `<div class="wrap" style="max-width:560px">
+      <div id="tixbar">${this.posTix(App.tix, st)}</div>
       <div class="card done">
         <div class="tick" style="background:var(--warn)">⏳</div>
         <h2 style="text-align:center">Đã thu ${tien(r.total)}</h2>
@@ -607,12 +624,13 @@ const Views = {
         <div class="note" style="color:var(--tx)">📴 <b>Đang mất mạng</b> — hoá đơn đã lưu trên máy này và sẽ tự gửi khi có mạng.
           Đừng đóng trình duyệt ở chế độ ẩn danh / đừng xoá dữ liệu trình duyệt. Quà và mốc của khách sẽ cập nhật sau khi gửi.</div>
         ${r.tip ? `<div class="note" style="font-size:14px;color:var(--tx)">💵 Lấy <b>${tien(r.tip)}</b> tiền mặt trong tủ đưa tip cho <b>${esc(r.barber_name || 'thợ')}</b>.</div>` : ''}
-        <button class="btn pri" data-act="posReset" style="margin-top:10px">+ Hoá đơn mới</button>
+        <button class="btn pri" data-act="posNext" style="margin-top:10px">+ Hoá đơn mới</button>
       </div>
     </div>`;
     const tra = v.pay_cash && v.pay_transfer ? `Tiền mặt ${tien(v.pay_cash)} + chuyển khoản ${tien(v.pay_transfer)}`
       : v.pay_cash ? 'Tiền mặt' : 'Chuyển khoản';
     return `<div class="wrap" style="max-width:560px">
+      <div id="tixbar">${this.posTix(App.tix, st)}</div>
       <div class="card done">
         <div class="tick">✓</div>
         <h2 style="text-align:center">Đã thanh toán ${tien(v.amount + v.tip)}</h2>
@@ -628,9 +646,73 @@ const Views = {
           <button class="btn" data-act="printBill" data-id="${v.id}">🖨 In hoá đơn</button>
           ${v.customer_id ? `<button class="btn" data-act="open" data-id="${v.customer_id}">Mở thẻ khách</button>` : '<span></span>'}
         </div>
-        <button class="btn pri" data-act="posReset" style="margin-top:10px">+ Hoá đơn mới</button>
+        <button class="btn pri" data-act="posNext" style="margin-top:10px">+ Hoá đơn mới</button>
       </div>
     </div>`;
+  },
+
+  /* Thanh phiếu: các khách đang trong tiệm, bấm để chuyển qua lại. */
+  posTix(tix, cur){
+    const ds = tix.filter(t => App.tixHas(t) && t !== cur);
+    if (!ds.length && !(cur && !cur.done && App.tixHas(cur))) return '';
+    const cfg = App.posData.steps && App.posData.steps.on ? App.posData.steps.steps : [];
+    const thoTen = id => ((App.posData.barbers || []).find(b => b.id === id) || {}).name || '';
+    const chip = t => {
+      const xong = cfg.filter(s => (t.steps || {})[s.id]).length;
+      const cu = t.date && t.date < App.today;
+      return `<button class="tix${t === cur ? ' on' : ''}" data-act="tixGo" data-ref="${esc(t.ref)}">
+        <b>${esc(App.tixLabel(t))}</b>
+        <span>${t.barber ? '✂︎ ' + esc(thoTen(t.barber)) + ' · ' : ''}<span class="num"${cu ? ' style="color:var(--warn)"' : ''}>${cu ? 'từ ' + ngayNgan(t.date) : '⏱ ' + phutTu(t.opened_at)}</span>${cfg.length ? ` · ${xong === cfg.length ? '✓' : '☐'} ${xong}/${cfg.length}` : ''}${t.total ? ' · ' + tienGon(t.total) : ''}</span>
+      </button>`;
+    };
+    const all = (cur && !cur.done ? [cur] : []).concat(ds).filter(t => App.tixHas(t) || t === cur).sort((a, b) => a.opened_at - b.opened_at);
+    const trong = cur && !cur.done && !App.tixHas(cur);
+    return `<div class="tixbar"><span class="tixlbl">👥 Khách trong tiệm (${all.filter(t => App.tixHas(t)).length})</span>
+      ${all.map(t => App.tixHas(t) ? chip(t) : `<button class="tix on new"><b>Phiếu mới</b><span>chọn khách bên dưới</span></button>`).join('')}
+      ${trong ? '' : `<button class="tix add" data-act="posNext"><b>+ Khách mới vào</b><span>mở phiếu khác</span></button>`}</div>`;
+  },
+
+  /* Quy trình phục vụ: mỗi bước bấm đã làm (chọn món nếu có), hoặc Không + lý do. */
+  posSteps(st, cfg){
+    const xong = cfg.steps.filter(s => st.steps[s.id]).length;
+    return `<div class="card stcard"><h3>4 · Phục vụ <span class="dim" style="font-weight:400">${xong}/${cfg.steps.length} — làm rồi bấm, không làm thì bấm ✗ Không + lý do</span></h3>
+      ${cfg.steps.map(s => {
+        const x = st.steps[s.id], skip = x && x.st === 'skip', done = x && x.st === 'done';
+        const nut = (s.kind === 'rating'
+            ? [1, 2, 3, 4, 5].map(n => `<button class="chip rate${done && st.rating === n ? ' on' : ''}" data-act="stRate" data-id="${s.id}" data-v="${n}" title="${n}/5">${MAT[n]} ${n}</button>`).join('')
+            : s.opts.length ? s.opts.map(o => `<button class="chip${done && x.opt === o ? ' on' : ''}" data-act="stDo" data-id="${s.id}" data-v="${esc(o)}">${esc(o)}</button>`).join('')
+            : `<button class="chip${done ? ' on' : ''}" data-act="stDo" data-id="${s.id}" data-v="">✓ Đã làm</button>`)
+          + `<button class="chip no${skip ? ' on' : ''}" data-act="stSkip" data-id="${s.id}">✗ Không</button>`;
+        return `<div class="stp${done ? ' ok' : skip ? ' skip' : ''}">
+          <div class="stph"><span class="stpic">${done ? '✓' : skip ? '✗' : ''}</span><b>${esc(s.name)}</b>${s.hint ? ` <span class="dim">· ${esc(s.hint)}</span>` : ''}</div>
+          <div class="chips">${nut}</div>
+          ${skip ? `<div class="stwhy">${s.reasons.length ? `<div class="chips">${s.reasons.map(r => `<button class="chip${x.reason === r ? ' on' : ''}" data-act="stWhy" data-id="${s.id}" data-v="${esc(r)}">${esc(r)}</button>`).join('')}</div>` : ''}
+            <input class="inp" id="posStw_${s.id}" data-streason="${s.id}" autocomplete="off" placeholder="${s.reasons.length ? 'Hoặc ghi lý do khác…' : 'Lý do không làm (bắt buộc)'}" value="${esc(s.reasons.includes(x.reason) ? '' : x.reason || '')}"></div>` : ''}
+          ${done && s.kind === 'rating' ? `<input class="inp" id="posFb" autocomplete="off" style="margin-top:8px"
+              placeholder="${st.rating <= 3 ? 'Khách chưa hài lòng điều gì? (bắt buộc)' : 'Khách khen / góp ý gì? (không bắt buộc)'}" value="${esc(st.fb || '')}">` : ''}
+        </div>`;
+      }).join('')}
+    </div>`;
+  },
+
+  /* Còn bước nào chưa xong → câu nhắc; xong hết → ''. Hoá đơn chỉ bán sản
+     phẩm thì không cần; chủ ghi bù ngày cũ cũng không. */
+  posStepsLeft(st, data){
+    const cfg = data.steps;
+    if (!cfg || !cfg.on || !cfg.steps.length) return '';
+    const sv = data.services || [];
+    if (!st.lines.some(l => (sv.find(x => x.id === l.sid) || {}).kind !== 'product')) return '';
+    if (API.isOwner() && st.date && st.date < App.today) return '';
+    for (const s of cfg.steps){
+      const x = (st.steps || {})[s.id];
+      if (!x) return 'Phục vụ: chưa đánh dấu "' + s.name + '".';
+      if (x.st === 'skip' && String(x.reason || '').trim().length < 3) return 'Phục vụ: ghi lý do không ' + s.name.toLowerCase() + '.';
+      if (x.st === 'done' && s.kind === 'rating'){
+        if (!(st.rating >= 1)) return 'Phục vụ: chọn khách chấm mấy điểm.';
+        if (st.rating <= 3 && String(st.fb || '').trim().length < 3) return 'Khách chấm ' + st.rating + '/5 — ghi khách chưa hài lòng điều gì.';
+      }
+    }
+    return '';
   },
 
   /* Hoá đơn in khổ 80mm (máy in nhiệt) — vừa cả khổ A5 nếu in giấy thường. */
@@ -714,7 +796,10 @@ const Views = {
       ${App.queue.length ? `<div id="qbar">${this.queueBar(App.queue, App.qOpen)}</div>` : ''}
       ${d.tasks_left && d.tasks_left.length ? `<button class="note dashlink" data-act="tab" data-id="board" style="color:var(--warn);margin-top:14px">
         ✅ Còn ${d.tasks_left.length} việc hôm nay chưa xong: ${d.tasks_left.map(t => esc(t.title) + (t.late ? ' (trễ)' : '')).join(', ')} — làm rồi tick ở Bảng tin trước khi chốt ca ›</button>` : ''}
+      ${d.tickets_open && d.tickets_open.length ? `<button class="note dashlink" data-act="tab" data-id="pos" style="color:var(--warn);margin-top:14px">
+        👥 Còn ${d.tickets_open.length} phiếu khách chưa tính tiền: ${d.tickets_open.map(t => esc(t.label || 'Khách') + (t.date < App.today ? ' (từ ' + ngayNgan(t.date) + ')' : '')).join(', ')} — tính tiền hoặc huỷ trước khi chốt ca ›</button>` : ''}
       ${this.shift(d, con)}
+      ${d.tickets_cancelled && d.tickets_cancelled.length ? this.tixCancelled(d.tickets_cancelled, 'Phiếu bị huỷ hôm nay') : ''}
       <div class="cols">
         ${tho.size ? `<div class="card"><h3>Theo thợ</h3><div class="tblwrap" style="border:0"><table class="tbl" style="font-size:13.5px">
           <thead><tr><th>Thợ</th><th class="r">HĐ</th><th class="r">Lượt cắt</th><th class="r">Doanh thu</th><th class="r">Tip</th></tr></thead>
@@ -738,6 +823,17 @@ const Views = {
           <div id="repmiss"></div>`}
       </div>
     </div>`;
+  },
+
+  /* Phiếu khách bị huỷ (khách bỏ về, mở nhầm) — chủ soát: phiếu đã có món
+     mà huỷ thì xem lý do có hợp lý không. */
+  tixCancelled(ds, tieuDe){
+    return `<div class="card${ds.some(t => t.summary) ? ' mdwarn' : ''}"><h3>🗑 ${esc(tieuDe)} (${ds.length})</h3>
+      <div class="list">${ds.map(t => `<div class="item"><div class="grow">
+        <b>${esc(t.label || 'Phiếu')}</b> <span class="dim num">${ngayNgan(t.date)} · mở ${new Date(t.opened_at * 1000).toTimeString().slice(0, 5)} · huỷ ${t.closed_at ? new Date(t.closed_at * 1000).toTimeString().slice(0, 5) : ''}</span>
+        <div class="sub">${t.summary ? esc(t.summary) : 'chưa có dịch vụ'}${t.barber_name ? ' · ✂︎ ' + esc(t.barber_name) : ''}${t.total ? ' · ' + tien(t.total) : ''}</div>
+        <div class="sub">${t.cancel_note ? 'Lý do: <b>' + esc(t.cancel_note) + '</b>' : '<span class="dim">không ghi lý do</span>'}${t.closed_by ? ' · huỷ bởi ' + esc(t.closed_by) : ''}</div>
+      </div></div>`).join('')}</div></div>`;
   },
 
   /* Hoá đơn có giảm thêm tay — gom lên đầu sổ ngày để chủ soát lúc chốt ca. */
@@ -795,6 +891,10 @@ const Views = {
       <div class="sub dim">${esc(v.code || '')} · ${ngay(v.visit_date)} ${esc(v.visit_time || '')}
         ${v.by_name && v.source !== 'import' ? ' · lập bởi ' + esc(v.by_name) : ''}${v.source === 'import' ? ' · nhập từ KiotViet' : ''}</div>
       ${v.note ? `<div class="sub">📝 ${esc(v.note)}</div>` : ''}
+      ${(v.steps || []).length ? `<div class="sub bsteps">${v.steps.map(x => x.st === 'done'
+          ? `<span class="ok">✓ ${esc(x.name)}${x.opt ? ' (' + esc(x.opt) + ')' : ''}</span>`
+          : `<span class="no">✗ ${esc(x.name)} — ${esc(x.reason)}</span>`).join(' · ')}</div>` : ''}
+      ${v.rating ? `<div class="sub">Khách chấm <b>${MAT[v.rating]} ${v.rating}/5</b>${v.feedback ? ' — “' + esc(v.feedback) + '”' : ''}</div>` : ''}
       ${huy ? `<div class="sub" style="color:var(--bad)">Đã huỷ${v.void_by_name ? ' bởi ' + esc(v.void_by_name) : ''}: ${esc(v.void_reason || '')}</div>` : ''}
       ${this.reportList(v.reports || [])}
       <div class="row bact">
@@ -1830,6 +1930,7 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
         ${muc('go:tiers', '🏅', 'Hạng thành viên', 'Ngưỡng lên hạng, % giảm, quyền lợi')}
         ${muc('go:promos', '🏷', 'Khuyến mãi giảm giá', 'Mức giảm, điều kiện áp dụng — nhân viên xem ở Bảng tin')}
         ${muc('go:tasks', '✅', 'Việc ở tiệm', 'Việc lặp lại (vệ sinh sáng thứ 3…), ai làm, lịch sử, ảnh')}
+        ${muc('go:steps', '🥤', 'Quy trình phục vụ', 'Mời nước, bánh, hỏi cảm nhận — bắt buộc trước khi thanh toán; báo cáo')}
         ${muc('go:programs', '🎁', 'Quà theo mốc', 'Mốc quà theo số lần cắt, uốn…')}
         ${muc('go:import', '📥', 'Nhập & đối soát KiotViet', 'Nạp lịch sử, tìm lượt quầy quên ghi hoặc ghi khống')}
         ${muc('go:barbers', '💈', 'Thợ cắt', 'Danh sách thợ, lương cứng, khách quen')}
@@ -1844,6 +1945,89 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
         ${muc('theme', '◐', 'Đổi sáng / tối')}
         ${muc('logout', '⎋', 'Đăng xuất')}
       </div>
+    </div>`;
+  },
+
+  /* ---------------- quy trình phục vụ (chủ) ---------------- */
+
+  stepsEdit(cfg){
+    return `<div class="wrap" style="max-width:760px">
+      ${head('Quy trình phục vụ', true, '<button class="chip" data-act="go:svcrep">📊 Báo cáo</button>')}
+      <p class="note">Với mỗi khách làm dịch vụ, quầy phải đánh dấu từng bước ở màn Bán hàng (thẻ <b>Phục vụ</b>) trước khi thanh toán:
+        <b>đã làm</b> — chọn món nếu bước có lựa chọn — hoặc <b>✗ Không + lý do</b>. Hoá đơn chỉ mua sản phẩm thì không cần.
+        Bước "hỏi khách chấm điểm": khách chấm từ 3 trở xuống thì bắt buộc ghi khách chưa hài lòng điều gì.</p>
+      <form id="stepsForm" autocomplete="off">
+        <label class="check" style="margin:4px 0 14px"><input type="checkbox" name="on"${cfg.on ? ' checked' : ''}> <b>Bật quy trình</b> — bắt buộc trước khi thanh toán</label>
+        ${cfg.steps.map((s, i) => `<div class="card stedit">
+          <div class="row" style="gap:6px;margin-bottom:8px"><b class="grow">Bước ${i + 1}</b>
+            <button type="button" class="chip" data-act="stEdMove" data-i="${i}" data-d="-1"${i ? '' : ' disabled'} aria-label="Lên">↑</button>
+            <button type="button" class="chip" data-act="stEdMove" data-i="${i}" data-d="1"${i < cfg.steps.length - 1 ? '' : ' disabled'} aria-label="Xuống">↓</button>
+            <button type="button" class="x" data-act="stEdDel" data-i="${i}" aria-label="Bỏ bước này">×</button></div>
+          <input type="hidden" name="sid" value="${esc(s.id)}">
+          <div class="grid2">
+            <div><label class="flabel">Tên bước</label><input class="inp" name="name" value="${esc(s.name)}" placeholder="vd. Mời nước" maxlength="60"></div>
+            <div><label class="flabel">Kiểu</label><select class="inp" name="kind">
+              <option value="check"${s.kind === 'check' ? ' selected' : ''}>Đánh dấu đã làm</option>
+              <option value="rating"${s.kind === 'rating' ? ' selected' : ''}>Hỏi khách chấm 1–5 điểm</option></select></div>
+          </div>
+          <label class="flabel">Nhắc nhân viên <span class="dim">(hiện cạnh tên bước)</span></label>
+          <input class="inp" name="hint" value="${esc(s.hint)}" placeholder="vd. Mời ngay khi khách ngồi xuống" maxlength="160">
+          ${s.kind === 'check' ? `<label class="flabel">Lựa chọn — mỗi dòng một <span class="dim">(để trống = chỉ bấm "Đã làm")</span></label>
+            <textarea class="inp" name="opts" rows="3" placeholder="Trà&#10;Nước suối&#10;Cà phê">${esc(s.opts.join('\n'))}</textarea>` : '<input type="hidden" name="opts" value="">'}
+          <label class="flabel">Lý do hay gặp khi không làm — mỗi dòng một <span class="dim">(bấm chọn nhanh; vẫn ghi lý do khác được)</span></label>
+          <textarea class="inp" name="reasons" rows="3" placeholder="Khách không uống&#10;Hết nước">${esc(s.reasons.join('\n'))}</textarea>
+        </div>`).join('')}
+        ${cfg.steps.length ? '' : '<div class="card dim">Chưa có bước nào.</div>'}
+        <div class="row" style="gap:8px"><button type="button" class="btn" data-act="stEdAdd">+ Thêm bước</button>
+          <button class="btn pri grow" type="submit">Lưu quy trình</button></div>
+      </form>
+    </div>`;
+  },
+
+  svcReport(d, month){
+    const r = d.rating, tongB = d.steps.reduce((a, x) => a + x.done + x.skip, 0);
+    const maxD = Math.max(1, ...r.dist);
+    const top = (ds, n) => ds.slice(0, n).map(([k, c]) => `${esc(k)} <b class="num">${c}</b>`).join(' · ');
+    return `<div class="wrap">
+      ${head('Báo cáo phục vụ', true, `<input type="month" id="svcMonth" class="inp" style="width:auto;padding:8px" value="${esc(month)}" max="${esc(App.today.slice(0, 7))}">`)}
+      <div class="stats">
+        <div class="stat"><div class="n">${r.n ? MAT[Math.round(r.avg)] + ' ' + diemTxt(r.avg) : '—'}</div><div class="l">khách chấm trung bình · ${r.n} lượt</div></div>
+        <div class="stat"><div class="n">${tongB ? Math.round(d.steps.reduce((a, x) => a + x.done, 0) / tongB * 100) + '%' : '—'}</div><div class="l">bước đã làm · ${d.bills} hoá đơn</div></div>
+        <div class="stat"><div class="n">${r.dist[0] + r.dist[1] + r.dist[2]}</div><div class="l">khách chấm ≤ 3</div></div>
+        <div class="stat"><div class="n">${d.cancelled.length}</div><div class="l">phiếu bị huỷ</div></div>
+      </div>
+      ${!d.bills ? '<div class="card dim">Tháng này chưa có hoá đơn nào ghi quy trình phục vụ.</div>' : `
+      <div class="cols">
+        <div class="card"><h3>Khách chấm</h3>
+          ${[5, 4, 3, 2, 1].map(n => `<div class="tbar"><div class="t">${MAT[n]} ${n}</div>
+            <div class="b"><i style="width:${(r.dist[n - 1] / maxD * 100).toFixed(1)}%;background:var(--${n <= 2 ? 'bad' : n === 3 ? 'warn' : 'acc'})"></i></div>
+            <div class="c">${r.dist[n - 1]}</div></div>`).join('')}
+          ${d.by_barber.length ? `<div class="tblwrap" style="border:0;margin-top:10px"><table class="tbl" style="font-size:13.5px">
+            <thead><tr><th>Thợ</th><th class="r">Lượt chấm</th><th class="r">Trung bình</th><th class="r">Chấm ≤ 3</th></tr></thead>
+            <tbody>${d.by_barber.map(b => `<tr style="cursor:default"><td><b>${esc(b.name)}</b></td><td class="r num">${b.n}</td>
+              <td class="r num">${MAT[Math.round(b.avg)]} ${diemTxt(b.avg)}</td><td class="r num"${b.low ? ' style="color:var(--warn)"' : ''}>${b.low}</td></tr>`).join('')}</tbody></table></div>` : ''}
+        </div>
+        <div class="card"><h3>Từng bước</h3>
+          <div class="tblwrap" style="border:0"><table class="tbl stepstbl" style="font-size:13.5px">
+            <thead><tr><th>Bước</th><th class="r">Đã làm</th><th class="r">Không</th></tr></thead>
+            <tbody>${d.steps.map(x => `<tr style="cursor:default"><td><b>${esc(x.name)}</b>
+                ${x.opts.length ? `<div class="sub">${top(x.opts, 4)}</div>` : ''}
+                ${x.reasons.length ? `<div class="sub" style="color:var(--warn)">Không vì: ${top(x.reasons, 3)}</div>` : ''}</td>
+              <td class="r num">${x.done} <span class="dim">(${Math.round(x.done / Math.max(1, x.done + x.skip) * 100)}%)</span></td>
+              <td class="r num">${x.skip}</td></tr>`).join('')}</tbody></table></div>
+          ${d.by_user.length > 1 || (d.by_user[0] && d.by_user[0].skips) ? `<h3 style="margin-top:14px">Theo người lập hoá đơn</h3>
+            ${d.by_user.map(u => `<div class="row" style="padding:3px 0"><span class="grow">${esc(u.name)}</span>
+              <span class="dim">${u.bills} HĐ · bỏ</span>&nbsp;<b class="num">${u.skips}</b>&nbsp;<span class="dim">bước</span></div>`).join('')}` : ''}
+        </div>
+      </div>`}
+      ${d.comments.length ? `<div class="card"><h3>Khách góp ý (${d.comments.length})</h3><div class="list">${d.comments.map(c => `
+        <${c.customer_id ? `button class="item" data-act="open" data-id="${c.customer_id}"` : 'div class="item"'}>
+          <span style="font-size:22px">${c.rating ? MAT[c.rating] : '💬'}</span>
+          <div class="grow"><b${c.rating && c.rating <= 3 ? ' style="color:var(--warn)"' : ''}>${esc(c.feedback)}</b>
+            <div class="sub">${ngayNgan(c.date)} ${esc(c.time || '')} · ${esc(c.customer || 'Khách lẻ')}${c.barber ? ' · ✂︎ ' + esc(c.barber) : ''}${c.rating ? ' · ' + c.rating + '/5' : ''}</div></div>
+        </${c.customer_id ? 'button' : 'div'}>`).join('')}</div></div>` : ''}
+      ${d.cancelled.length ? this.tixCancelled(d.cancelled, 'Phiếu bị huỷ trong tháng') : ''}
+      <p class="dim"><button class="link" data-act="go:steps" style="padding:0">Sửa các bước quy trình ›</button></p>
     </div>`;
   },
 
@@ -1934,6 +2118,8 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
         <div><b class="num">${p.bills}</b><span class="pl">lượt khách</span>${this.thayDoi(p.bills, p.prev.bills)}</div>
         <div><b class="num">${tienGon(p.revenue)}</b><span class="pl">doanh thu dịch vụ</span>${this.thayDoi(p.revenue, p.prev.revenue)}</div>
       </div>
+      ${p.rating && p.rating.n ? `<div class="kpi" style="margin-bottom:8px"><div class="row"><span class="grow">Khách chấm cảm nhận</span>
+        <b class="num">${MAT[Math.round(p.rating.avg)]} ${diemTxt(p.rating.avg)}/5</b><span class="dim">· ${p.rating.n} lượt</span></div></div>` : ''}
       <div class="dim" style="font-size:12px;margin:-2px 0 8px">So với cùng kỳ tháng trước (đến ${ngayNgan(p.prev.to)}): ${p.prev.bills} lượt · ${p.prev.revenue ? tienGon(p.prev.revenue) : '0đ'}</div>
       ${ds.length ? ds.map(x => {
         const now = p.kpi_now[x] || 0, goal = k[x], pct = Math.min(100, now / goal * 100);
@@ -1970,6 +2156,14 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
         <div class="stat"><div class="n">${d.month.gifts_given}</div><div class="l">quà đã trao tháng này</div></div>
       </div>
       ${d.charts ? this.charts(d.charts) : ''}
+      ${d.svc && (d.svc.bills || d.svc.cancelled) ? `<button class="card dashsvc" data-act="go:svcrep">
+        <h3>🥤 Phục vụ tháng này <span class="dim" style="font-weight:400">· xem báo cáo ›</span></h3>
+        <div class="pstat">
+          <div><b class="num">${d.svc.rating.n ? MAT[Math.round(d.svc.rating.avg)] + ' ' + diemTxt(d.svc.rating.avg) : '—'}</b><span class="pl">khách chấm TB · ${d.svc.rating.n} lượt</span></div>
+          <div><b class="num">${d.svc.done + d.svc.skip ? Math.round(d.svc.done / (d.svc.done + d.svc.skip) * 100) + '%' : '—'}</b><span class="pl">bước đã làm · bỏ ${d.svc.skip} lần</span></div>
+          <div><b class="num"${d.svc.low ? ' style="color:var(--warn)"' : ''}>${d.svc.low}</b><span class="pl">khách chưa hài lòng (≤3)</span></div>
+          <div><b class="num">${d.svc.cancelled}</b><span class="pl">phiếu bị huỷ</span></div>
+        </div></button>` : ''}
       <div class="cols">
         <div class="card"><h3>Khách theo hạng</h3>
           ${d.tiers.map(t => `<div class="tbar"><div class="t">${tierBadge(t)}</div>
@@ -2396,7 +2590,7 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
       payroll_adjust: 'Thưởng / trừ lương', payroll_adjust_del: 'Xoá thưởng / trừ', barbers_save: 'Sửa thợ',
       reward_ungive: 'Hoàn quà', customer_create: 'Thêm khách', customer_update: 'Sửa khách',
       services_save: 'Sửa dịch vụ', tiers_save: 'Sửa hạng', program_save: 'Sửa chương trình',
-      program_del: 'Xoá chương trình', program_off: 'Tắt chương trình', promo_toggle: 'Bật/tắt khuyến mãi', program_toggle: 'Bật/tắt chương trình quà', import: 'Nhập KiotViet',
+      program_del: 'Xoá chương trình', program_off: 'Tắt chương trình', promo_toggle: 'Bật/tắt khuyến mãi', ticket_cancel: 'Huỷ phiếu khách', steps_save: 'Sửa quy trình phục vụ', program_toggle: 'Bật/tắt chương trình quà', import: 'Nhập KiotViet',
       user_save: 'Sửa tài khoản', change_password: 'Đổi mật khẩu', report_add: '📣 Báo sai', report_resolve: 'Xử lý báo sai',
       shift_close: 'Chốt ca', cash_move: 'Tiền ngoài luồng', cash_move_del: 'Xoá tiền ngoài luồng', visit_barber: 'Đổi thợ',
       task_save: 'Đặt việc', task_del: 'Xoá việc', task_done: '✅ Làm xong việc', task_undo: 'Bỏ đánh dấu việc',
