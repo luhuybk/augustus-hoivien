@@ -196,6 +196,17 @@ function mhMigrate(PDO $pdo): void {
   mhAddColumn($pdo, 'visits', 'steps', "TEXT NOT NULL DEFAULT ''");
   mhAddColumn($pdo, 'visits', 'rating', 'INTEGER');
   mhAddColumn($pdo, 'visits', 'feedback', "TEXT NOT NULL DEFAULT ''");
+  /* Két theo ca: hoá đơn / khoản ngoài luồng cũ (ngày trước, hoặc hôm nay
+     đã chốt kiểu theo ngày) không vào két — chỉ phần hôm nay chưa chốt. */
+  $nay = mhToday();
+  if (mhAddColumn($pdo, 'visits', 'close_id', 'INTEGER'))
+    $pdo->prepare("UPDATE visits SET close_id = 0 WHERE visit_date < ? OR source = 'import'
+                     OR visit_date IN (SELECT close_date FROM shift_close)")->execute([$nay]);
+  if (mhAddColumn($pdo, 'cash_moves', 'close_id', 'INTEGER'))
+    $pdo->prepare('UPDATE cash_moves SET close_id = 0 WHERE move_date < ? OR move_date IN (SELECT close_date FROM shift_close)')->execute([$nay]);
+  mhAddColumn($pdo, 'cash_moves', 'kind', "TEXT NOT NULL DEFAULT 'move'");   // move | rut (chủ rút giữa ca) | dc (chỉnh đầu ca)
+  $pdo->exec('CREATE INDEX IF NOT EXISTS idx_visit_close ON visits(close_id)');
+  $pdo->exec('CREATE INDEX IF NOT EXISTS idx_move_close ON cash_moves(close_id)');
 
   if ((int)$pdo->query('SELECT COUNT(*) FROM users')->fetchColumn() > 0) {
     mhSyncOwnerFromConfig($pdo);
@@ -1273,6 +1284,162 @@ function mhShiftCalc(string $date, int $opening): array {
           'expected' => $opening + (int)$v['c'] + $moves - $tipsOut];
 }
 
+
+/* ============================================================
+   Két & giao ca — như bên gym
+   ============================================================ */
+
+const MH_CA = ['Ca sáng', 'Ca chiều', 'Ca tối', 'Cả ngày'];
+
+/* Két đang mở: mọi thứ close_id NULL. Phải có = để lại của lần chốt trước
+   + chủ chỉnh + lệch lúc nhận ca + tiền mặt hoá đơn ± ngoài luồng
+   − chủ rút giữa ca − tip trả thợ. */
+function mhDrawer(): array {
+  $pdo  = db();
+  $so   = function (string $sql) use ($pdo): int { return (int)$pdo->query($sql)->fetchColumn(); };
+  $last = $pdo->query('SELECT * FROM drawer_closes ORDER BY closed_at DESC, id DESC LIMIT 1')->fetch();
+  /* Lần đầu dùng két theo ca: tiền đầu = tiền để lại tủ của lần chốt theo ngày gần nhất. */
+  $dau = $last ? (int)$last['handover_cash']
+               : $so('SELECT COALESCE((SELECT keep FROM shift_close ORDER BY close_date DESC LIMIT 1), 0)');
+  $v = $pdo->query('SELECT COALESCE(SUM(pay_cash),0) c, COALESCE(SUM(pay_transfer),0) t, COALESCE(SUM(tip),0) tip,
+                           COALESCE(SUM(amount),0) a, COUNT(*) n
+                      FROM visits WHERE close_id IS NULL AND void_at IS NULL')->fetch();
+  $m = function (string $k) use ($so) {
+    return $so("SELECT COALESCE(SUM(amount),0) FROM cash_moves WHERE close_id IS NULL AND void_at IS NULL AND kind = '$k'");
+  };
+  $d = [
+    'opening_cash'  => $dau,
+    'adjust_cash'   => $m('dc'),
+    'open_adjust'   => $so('SELECT COALESCE(SUM(cash_counted - cash_expected),0) FROM drawer_opens WHERE close_id IS NULL'),
+    'cash_sales'    => (int)$v['c'], 'transfer' => (int)$v['t'], 'tips' => (int)$v['tip'],
+    'revenue'       => (int)$v['a'], 'bills' => (int)$v['n'],
+    'moves_cash'    => $m('move'),
+    'withdraw_cash' => -$m('rut'),
+  ];
+  $d['tips_out'] = mhTipMonthly() ? 0 : $d['tips'];
+  $d['expected_cash'] = $d['opening_cash'] + $d['adjust_cash'] + $d['open_adjust'] + $d['cash_sales']
+                      + $d['moves_cash'] - $d['withdraw_cash'] - $d['tips_out'];
+  $d['last_close'] = $last ? ['id' => (int)$last['id'], 'kind' => $last['kind'], 'shift_name' => $last['shift_name'],
+                              'who' => $last['who'], 'closed_at' => (int)$last['closed_at'], 'work_date' => $last['work_date']] : null;
+  $d['opened_at'] = $last ? (int)$last['closed_at'] : null;
+  /* Tiền mặc định: lần chủ rút két gần nhất để lại bao nhiêu — gợi ý sẵn. */
+  $d['float_cash'] = $so("SELECT COALESCE((SELECT handover_cash FROM drawer_closes WHERE kind = 'rut'
+                                           ORDER BY closed_at DESC, id DESC LIMIT 1), 0)");
+  $nh = $pdo->query('SELECT * FROM drawer_opens WHERE close_id IS NULL ORDER BY at DESC, id DESC LIMIT 1')->fetch();
+  $d['received'] = $nh ? ['id' => (int)$nh['id'], 'shift_name' => $nh['shift_name'], 'who' => $nh['who'], 'at' => (int)$nh['at'],
+                          'cash_diff' => (int)$nh['cash_counted'] - (int)$nh['cash_expected']] : null;
+  return $d;
+}
+
+/* Những người có thể nhận / chốt ca: tài khoản quầy + chủ, và thợ (quán
+   nhỏ, thợ cũng hay đứng quầy). */
+function mhDrawerPeople(): array {
+  $ten = [];
+  foreach (db()->query("SELECT name FROM users WHERE active = 1 AND role IN ('owner','counter') ORDER BY role DESC, name")->fetchAll() as $r)
+    $ten[$r['name']] = ['name' => $r['name'], 'ghi' => 'quầy'];
+  foreach (mhBarbers(true) as $b) if (!isset($ten[$b['name']])) $ten[$b['name']] = ['name' => $b['name'], 'ghi' => 'thợ'];
+  return array_values($ten);
+}
+
+/* Ca mặc định theo giờ: trước 12h ca sáng, trước 17h ca chiều, còn lại ca tối. */
+function mhCaTheoGio(?int $at = null): string {
+  $h = (int)date('G', $at ?? time());
+  return $h < 12 ? 'Ca sáng' : ($h < 17 ? 'Ca chiều' : 'Ca tối');
+}
+
+function mhCloseRow(array $c): array {
+  $r = ['id' => (int)$c['id'], 'work_date' => $c['work_date'], 'kind' => $c['kind'], 'shift_name' => $c['shift_name'],
+        'who' => $c['who'], 'by_name' => $c['by_name'] ?? null, 'note' => $c['note'],
+        'opened_at' => $c['opened_at'] !== null ? (int)$c['opened_at'] : null];
+  foreach (['closed_at', 'opening_cash', 'adjust_cash', 'open_adjust', 'cash_sales', 'transfer', 'tips', 'tips_out', 'moves_cash',
+            'withdraw_cash', 'revenue', 'bills', 'expected_cash', 'counted_cash', 'diff', 'handover_cash'] as $k) $r[$k] = (int)$c[$k];
+  return $r;
+}
+
+function mhOpenRow(array $o): array {
+  return ['id' => (int)$o['id'], 'shift_name' => $o['shift_name'], 'who' => $o['who'], 'at' => (int)$o['at'],
+          'cash_expected' => (int)$o['cash_expected'], 'cash_counted' => (int)$o['cash_counted'],
+          'diff' => (int)$o['cash_counted'] - (int)$o['cash_expected'], 'note' => $o['note']];
+}
+
+/* Khoản ngoài luồng / chủ rút / chỉnh đầu ca của một biên bản (hoặc két đang mở). */
+function mhDrawerMoves(?int $closeId): array {
+  $st = db()->prepare('SELECT m.*, u.name AS by_name FROM cash_moves m LEFT JOIN users u ON u.id = m.created_by
+                        WHERE m.void_at IS NULL AND ' . ($closeId === null ? 'm.close_id IS NULL' : 'm.close_id = ?') . ' ORDER BY m.id');
+  $st->execute($closeId === null ? [] : [$closeId]);
+  return array_map(function ($m) {
+    return ['id' => (int)$m['id'], 'kind' => $m['kind'], 'amount' => (int)$m['amount'], 'note' => $m['note'],
+            'by' => $m['by_name'], 'time' => date('H:i', (int)$m['created_at']), 'date' => $m['move_date']];
+  }, $st->fetchAll());
+}
+
+/* Các bước dùng chung của nhận ca / chốt ca / rút két (gọi từ index.php). */
+/* Người nhận / chốt ca: chọn ở máy quầy (máy quầy dùng chung một tài khoản). */
+function ketNguoi(array $u): string {
+  $ai = mb_substr(trim((string)inp('who', '')), 0, 60);
+  if ($ai === '') out(['ok' => false, 'error' => 'Chọn người nhận / chốt ca.'], 400);
+  return $ai;
+}
+function ketCa(): string {
+  $ca = trim((string)inp('shift_name', ''));
+  return in_array($ca, MH_CA, true) ? $ca : mhCaTheoGio();
+}
+function ketDem(): int {
+  $n = (int)inp('counted_cash', -1);
+  if ($n < 0 || $n > 500000000) out(['ok' => false, 'error' => 'Chưa nhập số tiền đếm được trong két.'], 400);
+  return $n;
+}
+/* Người đếm theo con số họ thấy trên màn. Có người bán thêm trong lúc đếm
+   thì số đó cũ rồi — bắt nhìn lại, đừng chốt một khoản lệch không có thật. */
+function ketKhop(array $d, string $viec): void {
+  if (inp('expected_cash') !== null && (int)inp('expected_cash') !== $d['expected_cash']) {
+    db()->exec('ROLLBACK');
+    out(['ok' => false, 'code' => 'changed', 'drawer' => $d,
+         'error' => 'Vừa có giao dịch mới trong lúc đếm — két giờ phải có ' . number_format($d['expected_cash'], 0, ',', '.')
+                  . 'đ. Kiểm lại rồi ' . $viec . '.'], 409);
+  }
+}
+function ketGhiChu(int $lech): string {
+  $ghi = mb_substr(trim((string)inp('note', '')), 0, 300);
+  if ($lech !== 0 && mb_strlen($ghi) < 3)
+    out(['ok' => false, 'code' => 'need_note', 'error' => 'Két ' . ($lech > 0 ? 'dư ' : 'thiếu ')
+         . number_format(abs($lech), 0, ',', '.') . 'đ — ghi lý do rồi bấm lại.'], 400);
+  return $ghi;
+}
+
+/* Chốt ca: đếm két, để lại HẾT trong két cho ca sau / cho chủ rút cuối
+   ngày, gom mọi khoản chưa chốt vào biên bản. BEGIN IMMEDIATE: khoá ghi
+   trong lúc chốt, không có hoá đơn nào lọt giữa lúc cộng và lúc gắn số. */
+function ketChot(array $u, string $loai, string $ai, string $ca, int $dem, int $deLai, string $viec): array {
+  $pdo = db();
+  $pdo->exec('BEGIN IMMEDIATE');
+  try {
+    $d = mhDrawer();
+    if ($loai === 'rut' && $d['received']) {
+      $pdo->exec('ROLLBACK');
+      out(['ok' => false, 'code' => 'received', 'error' => $d['received']['shift_name'] . ' đang do ' . $d['received']['who']
+           . ' giữ — chốt ca xong rồi mới rút két.'], 409);
+    }
+    if ($loai === 'close' && $d['received']) $ca = $d['received']['shift_name'];   // chốt đúng ca đã nhận
+    ketKhop($d, $viec);
+    $lech = $dem - $d['expected_cash'];
+    $ghi = ketGhiChu($lech);
+    if ($loai === 'close') $deLai = $dem;
+    $now = time();
+    $pdo->prepare('INSERT INTO drawer_closes (work_date, kind, shift_name, who, user_id, opened_at, closed_at, opening_cash, adjust_cash,
+                     open_adjust, cash_sales, transfer, tips, tips_out, moves_cash, withdraw_cash, revenue, bills, expected_cash,
+                     counted_cash, diff, handover_cash, note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+        ->execute([mhToday($now), $loai, $loai === 'rut' ? '' : $ca, $ai, $u['id'], $d['opened_at'], $now, $d['opening_cash'],
+                   $d['adjust_cash'], $d['open_adjust'], $d['cash_sales'], $d['transfer'], $d['tips'], $d['tips_out'],
+                   $d['moves_cash'], $d['withdraw_cash'], $d['revenue'], $d['bills'], $d['expected_cash'], $dem, $lech, $deLai, $ghi]);
+    $cid = (int)$pdo->lastInsertId();
+    foreach (['visits', 'cash_moves', 'drawer_opens'] as $b) $pdo->exec("UPDATE $b SET close_id = $cid WHERE close_id IS NULL");
+    $pdo->exec('COMMIT');
+  } catch (Throwable $e) { try { $pdo->exec('ROLLBACK'); } catch (Throwable $e2) {} throw $e; }
+  return ['ok' => true, 'id' => $cid, 'kind' => $loai, 'shift_name' => $loai === 'rut' ? '' : $ca, 'who' => $ai,
+          'expected_cash' => $d['expected_cash'], 'counted_cash' => $dem, 'diff' => $lech, 'handover_cash' => $deLai,
+          'transfer' => $d['transfer'], 'tips_out' => $d['tips_out'], 'bills' => $d['bills']];
+}
 
 /* ============================================================
    Đặt lịch

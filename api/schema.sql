@@ -348,6 +348,60 @@ CREATE TABLE IF NOT EXISTS shift_close (
   closed_by   INTEGER
 );
 
+/* ---------------- két & giao ca (từ 12/2026, như bên gym) ----------------
+
+   Không chốt theo NGÀY nữa mà theo KÉT: mọi hoá đơn / khoản ngoài luồng
+   mới vào két đang mở (close_id NULL). Chốt ca gom hết vào một biên bản
+   (close_id = id biên bản). close_id = 0: không qua két — hoá đơn KiotViet
+   nhập vào, hoá đơn chủ ghi bù ngày cũ, sổ trước khi có két theo ca.
+
+   Vòng một ngày: người vào ca NHẬN CA (đếm két, so với ca trước để lại) →
+   bán → CHỐT CA (đếm, để lại hết trong két) → ca sau nhận… → tối chủ
+   RÚT KÉT (đếm, mang tiền về, để lại tiền mặc định cho sáng mai).
+   Chủ rút giữa ca = cash_moves kind 'rut'. */
+CREATE TABLE IF NOT EXISTS drawer_closes (
+  id             INTEGER PRIMARY KEY,
+  work_date      TEXT    NOT NULL,
+  kind           TEXT    NOT NULL DEFAULT 'close',  -- close = chốt ca | rut = chủ rút két cuối ngày
+  shift_name     TEXT    NOT NULL DEFAULT '',
+  who            TEXT    NOT NULL DEFAULT '',       -- người chốt (chọn ở máy quầy)
+  user_id        INTEGER,                           -- tài khoản bấm
+  opened_at      INTEGER,
+  closed_at      INTEGER NOT NULL,
+  opening_cash   INTEGER NOT NULL DEFAULT 0,        -- lần chốt trước để lại
+  adjust_cash    INTEGER NOT NULL DEFAULT 0,        -- chủ chỉnh tiền đầu ca (có dấu)
+  open_adjust    INTEGER NOT NULL DEFAULT 0,        -- lệch lúc nhận ca (có dấu)
+  cash_sales     INTEGER NOT NULL DEFAULT 0,        -- tiền mặt thu từ hoá đơn (gồm tip khách đưa tiền mặt)
+  transfer       INTEGER NOT NULL DEFAULT 0,
+  tips           INTEGER NOT NULL DEFAULT 0,
+  tips_out       INTEGER NOT NULL DEFAULT 0,        -- tip lấy từ két đưa thợ
+  moves_cash     INTEGER NOT NULL DEFAULT 0,        -- ngoài luồng (+ thu vào / − chi ra)
+  withdraw_cash  INTEGER NOT NULL DEFAULT 0,        -- chủ rút giữa ca
+  revenue        INTEGER NOT NULL DEFAULT 0,
+  bills          INTEGER NOT NULL DEFAULT 0,
+  expected_cash  INTEGER NOT NULL DEFAULT 0,
+  counted_cash   INTEGER NOT NULL DEFAULT 0,
+  diff           INTEGER NOT NULL DEFAULT 0,        -- đếm − phải có; âm là thiếu
+  handover_cash  INTEGER NOT NULL DEFAULT 0,        -- để lại trong két (chốt ca: hết; rút két: tiền mặc định)
+  note           TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_dclose_date ON drawer_closes(work_date);
+
+/* Nhận ca: người vào ca đếm két. Lệch lúc nhận là lệch GIỮA hai ca — cộng
+   vào "phải có" để người nhận không gánh lỗi ca trước. */
+CREATE TABLE IF NOT EXISTS drawer_opens (
+  id             INTEGER PRIMARY KEY,
+  close_id       INTEGER,
+  work_date      TEXT    NOT NULL,
+  shift_name     TEXT    NOT NULL DEFAULT '',
+  who            TEXT    NOT NULL DEFAULT '',
+  user_id        INTEGER,
+  at             INTEGER NOT NULL,
+  cash_expected  INTEGER NOT NULL DEFAULT 0,
+  cash_counted   INTEGER NOT NULL DEFAULT 0,
+  note           TEXT    NOT NULL DEFAULT ''
+);
+
 /* ---------------- hệ thống ---------------- */
 
 CREATE TABLE IF NOT EXISTS audit_log (
