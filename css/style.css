@@ -812,3 +812,18 @@ details.card>summary::-webkit-details-marker{display:none}
 .to1 .inp{padding:8px 10px}
 .to1 .tt{grid-column:2;font-style:normal;font-size:11.5px;color:var(--tx3);min-height:13px;line-height:13px}
 @media (max-width:600px){ .menh{grid-template-columns:repeat(2,minmax(0,1fr))} }
+
+/* ---------- chấm công ---------- */
+.ccma{text-align:center}
+.cccode{font-size:64px;font-weight:800;letter-spacing:6px;color:var(--acc);margin:4px 0 10px;line-height:1.1}
+.ccbar{height:6px;border-radius:3px;background:var(--bg3);overflow:hidden;margin:0 auto 10px;max-width:320px}
+.ccbar i{display:block;height:100%;background:var(--acc);transition:width 1s linear}
+.ccme.on{border-color:var(--ok)}
+.ccst{font-size:17px;margin-bottom:12px}
+.ccin{text-align:center;letter-spacing:8px;font-size:30px;font-weight:700}
+.ccstat{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0}
+.ccstat > div{background:var(--bg2);border:1px solid var(--line);border-radius:var(--r);padding:10px 12px}
+.ccstat small{display:block;color:var(--tx2);font-size:12.5px}
+.ccstat b{font-size:20px}
+.list .item.on{border-color:var(--acc);background:var(--bg3)}
+@media (max-width:560px){ .cccode{font-size:48px;letter-spacing:4px} }

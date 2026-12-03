@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS users (
   name        TEXT    NOT NULL,
   username    TEXT    NOT NULL UNIQUE,
   pass_hash   TEXT    NOT NULL,
-  role        TEXT    NOT NULL DEFAULT 'counter', -- owner | counter | barber
+  role        TEXT    NOT NULL DEFAULT 'counter', -- owner | counter | barber | staff
   barber_id   INTEGER,                              -- tài khoản thợ: thợ nào
   active      INTEGER NOT NULL DEFAULT 1,
   created_at  INTEGER NOT NULL
@@ -401,6 +401,38 @@ CREATE TABLE IF NOT EXISTS drawer_opens (
   cash_counted   INTEGER NOT NULL DEFAULT 0,
   note           TEXT    NOT NULL DEFAULT ''
 );
+
+/* ---------------- chấm công ----------------
+   Giống bên gym: mỗi người chấm vào / ra ca trên điện thoại của mình, phải
+   gõ mã 6 số đang hiện trên máy quầy (mã đổi 30 giây một lần) — có mặt ở
+   tiệm mới thấy mã. Vị trí GPS chỉ ghi lại và gắn cờ, không chặn.
+   flags: FAR_AWAY (xa tiệm), TOO_LONG (ca quá dài), EDITED (chủ đã sửa). */
+CREATE TABLE IF NOT EXISTS attendance (
+  id              INTEGER PRIMARY KEY,
+  user_id         INTEGER NOT NULL,
+  work_date       TEXT    NOT NULL,
+  clock_in_at     INTEGER NOT NULL,
+  clock_out_at    INTEGER,
+  in_method       TEXT,
+  in_code_window  INTEGER,
+  in_lat          REAL,
+  in_lng          REAL,
+  in_dist_m       INTEGER,
+  in_ip           TEXT,
+  out_method      TEXT,
+  out_code_window INTEGER,
+  out_lat         REAL,
+  out_lng         REAL,
+  out_dist_m      INTEGER,
+  out_ip          TEXT,
+  flags           TEXT    NOT NULL DEFAULT '',
+  note            TEXT    NOT NULL DEFAULT '',
+  created_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_att_date ON attendance(work_date);
+CREATE INDEX IF NOT EXISTS idx_att_user ON attendance(user_id, work_date);
+/* Mỗi người chỉ có một ca đang mở. */
+CREATE UNIQUE INDEX IF NOT EXISTS idx_att_open ON attendance(user_id) WHERE clock_out_at IS NULL;
 
 /* ---------------- hệ thống ---------------- */
 

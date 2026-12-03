@@ -2314,6 +2314,193 @@ case 'drawer_get': {
        'moves' => mhDrawerMoves((int)$c['id']), 'bills' => $bills]);
 }
 
+/* ===== chấm công ===== */
+
+/* Mã 6 số cho màn hình ở quầy. Chỉ chủ và tài khoản quầy xem được — ai cũng
+   gọi được thì ngồi nhà cũng lấy được mã. Kèm danh sách hôm nay ai đang làm. */
+case 'cc_code': {
+  $u = mhRequireUser();
+  if (!in_array($u['role'], ['owner', 'counter'], true)) mhFail('Mã chấm công chỉ hiện ở máy quầy.', 403);
+  $now = time(); $w = mhCcWindow($now);
+  $st = db()->prepare('SELECT a.*, u.name, u.role FROM attendance a JOIN users u ON u.id = a.user_id
+                        WHERE a.work_date = ? OR a.clock_out_at IS NULL ORDER BY a.clock_in_at');
+  $st->execute([mhToday($now)]);
+  out(['ok' => true, 'code' => mhCcCode($w), 'expires_in' => MH_CODE_PERIOD - ($now % MH_CODE_PERIOD),
+       'period' => MH_CODE_PERIOD, 'rows' => array_map(fn($r) => mhCcRow($r, $now), $st->fetchAll())]);
+}
+
+/* Điện thoại nhân viên / thợ mở lên: đang trong ca chưa, từ mấy giờ, tuần
+   này / tháng này bao nhiêu giờ, và các ca trong tháng. */
+case 'cc_status': {
+  $u = mhRequireUser(); $now = time();
+  $st = db()->prepare('SELECT * FROM attendance WHERE user_id = ? AND clock_out_at IS NULL');
+  $st->execute([$u['id']]); $open = $st->fetch();
+  $gio = function (string $tu) use ($u, $now) {
+    $st = db()->prepare('SELECT * FROM attendance WHERE user_id = ? AND work_date >= ?');
+    $st->execute([$u['id'], $tu]); $t = 0.0;
+    foreach ($st->fetchAll() as $r) $t += mhCcHours($r, $now);
+    return round($t, 2);
+  };
+  out(['ok' => true, 'can_punch' => $u['role'] !== 'counter',
+       'in_shift' => (bool)$open, 'since' => $open ? (int)$open['clock_in_at'] : null,
+       'since_time' => $open ? date('H:i', (int)$open['clock_in_at']) : null,
+       'week_hours' => $gio(date('Y-m-d', strtotime('monday this week', $now))),
+       'month_hours' => $gio(date('Y-m-01', $now)),
+       'shop_set' => mhSetting('shop_lat', '') !== '']);
+}
+
+case 'clock_in': {
+  $u = mhRequireUser(); $now = time();
+  if ($u['role'] === 'counter')
+    out(['ok' => false, 'error' => 'Đây là tài khoản quầy chung — mỗi người chấm công trên điện thoại của mình.'], 403);
+  [$w, $lat, $lng, $dist, $far] = mhCcGuard($u['id']);
+  $st = db()->prepare('SELECT clock_in_at FROM attendance WHERE user_id = ? AND clock_out_at IS NULL');
+  $st->execute([$u['id']]);
+  if (($vao = $st->fetchColumn()) !== false)
+    out(['ok' => false, 'error' => 'Bạn đang trong ca từ ' . date('H:i', (int)$vao) . '. Bấm "Ra ca" trước đã.'], 409);
+  db()->prepare('INSERT INTO attendance (user_id, work_date, clock_in_at, in_method, in_code_window, in_lat, in_lng, in_dist_m, in_ip, flags, created_at)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+      ->execute([$u['id'], mhToday($now), $now, 'code', $w, $lat, $lng, $dist, mhClientIp(), $far ? 'FAR_AWAY' : '', $now]);
+  mhAudit($u['id'], 'clock_in', $dist !== null ? "cách tiệm {$dist}m" : '');
+  out(['ok' => true, 'time' => date('H:i', $now), 'far' => $far, 'dist' => $dist]);
+}
+
+case 'clock_out': {
+  $u = mhRequireUser(); $now = time();
+  if ($u['role'] === 'counter')
+    out(['ok' => false, 'error' => 'Đây là tài khoản quầy chung — mỗi người chấm công trên điện thoại của mình.'], 403);
+  [$w, $lat, $lng, $dist, $far] = mhCcGuard($u['id']);
+  $st = db()->prepare('SELECT * FROM attendance WHERE user_id = ? AND clock_out_at IS NULL');
+  $st->execute([$u['id']]); $a = $st->fetch();
+  if (!$a) out(['ok' => false, 'error' => 'Bạn chưa vào ca nên chưa ra được.'], 409);
+  /* Như bên gym: đang giữ két (đã nhận ca mà chưa chốt) thì chốt ca trước
+     rồi mới về — về mất là két ca đó không ai đếm. Chủ thì không chặn. */
+  if ($u['role'] !== 'owner') {
+    $nh = db()->query('SELECT who, shift_name FROM drawer_opens WHERE close_id IS NULL ORDER BY at DESC, id DESC LIMIT 1')->fetch();
+    if ($nh && $nh['who'] === $u['name'])
+      out(['ok' => false, 'code' => 'need_close',
+           'error' => 'Bạn đang giữ két ' . $nh['shift_name'] . ' — chốt ca ở máy quầy (mục 💵 Két) rồi mới chấm công ra.'], 409);
+  }
+  db()->prepare('UPDATE attendance SET clock_out_at = ?, out_method = ?, out_code_window = ?, out_lat = ?, out_lng = ?, out_dist_m = ?, out_ip = ? WHERE id = ?')
+      ->execute([$now, 'code', $w, $lat, $lng, $dist, mhClientIp(), (int)$a['id']]);
+  if ($far) mhCcAddFlag((int)$a['id'], 'FAR_AWAY');
+  $h = ($now - (int)$a['clock_in_at']) / 3600;
+  if ($h > MH_MAX_SHIFT_HOURS) mhCcAddFlag((int)$a['id'], 'TOO_LONG');
+  mhAudit($u['id'], 'clock_out', sprintf('%.2f giờ', $h));
+  out(['ok' => true, 'time' => date('H:i', $now), 'hours' => round($h, 2), 'far' => $far, 'dist' => $dist]);
+}
+
+/* Bảng công của chính mình trong tháng. */
+case 'cc_mine': {
+  $u = mhRequireUser();
+  $m = preg_match('/^\d{4}-\d{2}$/', (string)inp('month', '')) ? (string)inp('month') : date('Y-m');
+  $st = db()->prepare('SELECT * FROM attendance WHERE user_id = ? AND work_date LIKE ? ORDER BY clock_in_at DESC');
+  $st->execute([$u['id'], $m . '-%']);
+  $rows = array_map(fn($r) => mhCcRow($r), $st->fetchAll());
+  out(['ok' => true, 'month' => $m, 'rows' => $rows, 'total_hours' => round(array_sum(array_column($rows, 'hours')), 2),
+       'days' => count(array_unique(array_column($rows, 'date')))]);
+}
+
+/* Bảng công cả tiệm (chủ): hôm nay ai đang làm + tháng gom theo người. */
+case 'cc_sheet': {
+  mhRequireOwner(); $now = time();
+  $m = preg_match('/^\d{4}-\d{2}$/', (string)inp('month', '')) ? (string)inp('month') : date('Y-m');
+  $st = db()->prepare('SELECT a.*, u.name, u.role FROM attendance a JOIN users u ON u.id = a.user_id
+                        WHERE a.work_date LIKE ? OR a.clock_out_at IS NULL ORDER BY a.clock_in_at');
+  $st->execute([$m . '-%']);
+  $rows = array_map(fn($r) => mhCcRow($r, $now), $st->fetchAll());
+  $nguoi = [];
+  foreach (db()->query("SELECT id, name, role, active FROM users WHERE role IN ('staff','barber') OR id IN (SELECT user_id FROM attendance) ORDER BY role DESC, name")->fetchAll() as $p)
+    $nguoi[(int)$p['id']] = ['user_id' => (int)$p['id'], 'name' => $p['name'], 'role' => $p['role'], 'active' => (int)$p['active'],
+                             'days' => [], 'hours' => 0.0, 'flags' => 0, 'open' => false];
+  foreach ($rows as $r) {
+    if (!isset($nguoi[$r['user_id']]) || substr($r['date'], 0, 7) !== $m) continue;
+    $p = &$nguoi[$r['user_id']];
+    $p['days'][$r['date']] = 1; $p['hours'] += $r['hours'];
+    if (array_diff($r['flags'], ['EDITED'])) $p['flags']++;
+    if ($r['out_at'] === null) $p['open'] = true;
+    unset($p);
+  }
+  $tong = [];
+  foreach ($nguoi as $p) {
+    if (!$p['active'] && !$p['days']) continue;
+    $p['days'] = count($p['days']); $p['hours'] = round($p['hours'], 2);
+    $tong[] = $p;
+  }
+  out(['ok' => true, 'month' => $m, 'today' => mhToday($now), 'people' => $tong, 'rows' => $rows,
+       'shop' => ['lat' => mhSetting('shop_lat', ''), 'lng' => mhSetting('shop_lng', ''), 'radius' => (int)mhSetting('shop_radius_m', '150')]]);
+}
+
+/* Chủ thêm / sửa một ca (quên chấm, chấm nhầm). Gắn cờ EDITED. */
+case 'cc_save': {
+  $u = mhRequireOwner();
+  $id = (int)inp('id', 0);
+  $date = (string)inp('date', '');
+  if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) out(['ok' => false, 'error' => 'Chọn ngày.'], 400);
+  $gio = function (string $k) use ($date): ?int {
+    $v = trim((string)inp($k, ''));
+    if ($v === '') return null;
+    if (!preg_match('/^([01]?\d|2[0-3])[:h.]([0-5]\d)$/', $v, $mm)) out(['ok' => false, 'error' => 'Giờ phải dạng 08:30.'], 400);
+    return strtotime($date . sprintf(' %02d:%02d:00', $mm[1], $mm[2]));
+  };
+  $vao = $gio('in'); $ra = $gio('out');
+  if ($vao === null) out(['ok' => false, 'error' => 'Nhập giờ vào.'], 400);
+  if ($ra !== null && $ra <= $vao) $ra += 86400;   // ra sau nửa đêm
+  if ($ra !== null && $ra > time() + 300) out(['ok' => false, 'error' => 'Giờ ra chưa tới.'], 400);
+  $note = mb_substr(trim((string)inp('note', '')), 0, 200);
+  if ($id) {
+    $st = db()->prepare('SELECT * FROM attendance WHERE id = ?'); $st->execute([$id]); $a = $st->fetch();
+    if (!$a) out(['ok' => false, 'error' => 'Không tìm thấy ca này.'], 404);
+    $uid = (int)$a['user_id'];
+  } else {
+    $uid = (int)inp('user_id', 0);
+    $st = db()->prepare("SELECT 1 FROM users WHERE id = ? AND role <> 'counter'"); $st->execute([$uid]);
+    if (!$st->fetchColumn()) out(['ok' => false, 'error' => 'Chọn người.'], 400);
+  }
+  if ($ra === null) {
+    $st = db()->prepare('SELECT 1 FROM attendance WHERE user_id = ? AND clock_out_at IS NULL AND id <> ?');
+    $st->execute([$uid, $id]);
+    if ($st->fetchColumn()) out(['ok' => false, 'error' => 'Người này đang có một ca chưa ra — nhập giờ ra.'], 409);
+  }
+  $co = $id ? array_filter(explode(',', (string)$a['flags']), fn($f) => $f !== 'TOO_LONG') : [];
+  if ($ra !== null && ($ra - $vao) / 3600 > MH_MAX_SHIFT_HOURS) $co[] = 'TOO_LONG';
+  if (!in_array('EDITED', $co, true)) $co[] = 'EDITED';
+  if ($id) {
+    db()->prepare('UPDATE attendance SET work_date = ?, clock_in_at = ?, clock_out_at = ?, flags = ?, note = ? WHERE id = ?')
+        ->execute([$date, $vao, $ra, implode(',', $co), $note, $id]);
+    mhAudit($u['id'], 'cc_edit', "#$id " . date('d/m H:i', $vao) . ($ra ? '–' . date('H:i', $ra) : '') . ($note !== '' ? " · $note" : ''));
+  } else {
+    db()->prepare('INSERT INTO attendance (user_id, work_date, clock_in_at, clock_out_at, in_method, out_method, flags, note, created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?)')
+        ->execute([$uid, $date, $vao, $ra, 'manual', $ra ? 'manual' : null, implode(',', $co), $note, time()]);
+    mhAudit($u['id'], 'cc_edit', 'thêm ca ' . date('d/m H:i', $vao) . ($ra ? '–' . date('H:i', $ra) : '') . ($note !== '' ? " · $note" : ''));
+  }
+  out(['ok' => true]);
+}
+
+case 'cc_del': {
+  $u = mhRequireOwner();
+  $st = db()->prepare('SELECT a.*, u.name FROM attendance a JOIN users u ON u.id = a.user_id WHERE a.id = ?');
+  $st->execute([(int)inp('id', 0)]); $a = $st->fetch();
+  if (!$a) out(['ok' => false, 'error' => 'Không tìm thấy ca này.'], 404);
+  db()->prepare('DELETE FROM attendance WHERE id = ?')->execute([(int)$a['id']]);
+  mhAudit($u['id'], 'cc_del', $a['name'] . ' ' . date('d/m H:i', (int)$a['clock_in_at']) . ($a['clock_out_at'] ? '–' . date('H:i', (int)$a['clock_out_at']) : ''));
+  out(['ok' => true]);
+}
+
+/* Vị trí tiệm để so GPS lúc chấm công (chỉ gắn cờ, không chặn). */
+case 'cc_place': {
+  $u = mhRequireOwner();
+  if (inp('clear')) { foreach (['shop_lat', 'shop_lng'] as $k) mhSetSetting($k, ''); out(['ok' => true]); }
+  $lat = inp('lat'); $lng = inp('lng');
+  if (!is_numeric($lat) || !is_numeric($lng) || abs((float)$lat) > 90 || abs((float)$lng) > 180)
+    out(['ok' => false, 'error' => 'Chưa lấy được vị trí.'], 400);
+  $r = max(30, min(2000, (int)inp('radius', 150)));
+  mhSetSetting('shop_lat', (string)(float)$lat); mhSetSetting('shop_lng', (string)(float)$lng); mhSetSetting('shop_radius_m', (string)$r);
+  mhAudit($u['id'], 'cc_place', "bán kính {$r}m");
+  out(['ok' => true]);
+}
+
 /* Kiểu chốt theo ngày cũ — đã thay bằng két theo ca. */
 case 'shift_close':
   out(['ok' => false, 'error' => 'Chốt ca giờ làm ở mục 💵 Két — tải lại trang.'], 410);
@@ -2374,7 +2561,7 @@ case 'user_save': {
   $pass = mhPass((string)inp('password', ''));
   $active = inp('active', 1) ? 1 : 0;
   /* Quầy hoặc thợ; tài khoản thợ phải gắn với một thợ trong danh sách. */
-  $role = inp('role') === 'barber' ? 'barber' : 'counter';
+  $role = in_array(inp('role'), ['barber', 'staff'], true) ? (string)inp('role') : 'counter';
   $bid = $role === 'barber' ? (int)inp('barber_id', 0) : 0;
   if ($role === 'barber' && !in_array($bid, array_column(mhBarbers(), 'id'), true))
     out(['ok' => false, 'error' => 'Chọn thợ cho tài khoản thợ.'], 400);

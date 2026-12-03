@@ -489,13 +489,20 @@ function mhCurrentUser(): ?array {
 /* Tài khoản thợ chỉ được xem hoá đơn của chính mình, báo sai, xem bảng tin
    và tick việc — mọi lệnh khác (tính tiền, tra khách, chốt ca…) chặn ngay
    ở cửa. */
+const MH_CC_ACTIONS = ['cc_status', 'clock_in', 'clock_out', 'cc_mine'];
 const MH_BARBER_ACTIONS = ['me', 'logout', 'my_bills', 'report_add', 'book_mine',
-                           'board', 'board_count', 'task_save', 'task_del', 'task_done', 'task_undo', 'task_photo', 'notice_read'];
+                           'board', 'board_count', 'task_save', 'task_del', 'task_done', 'task_undo', 'task_photo', 'notice_read',
+                           ...MH_CC_ACTIONS];
+/* Nhân viên (lễ tân…) có tài khoản riêng chỉ để chấm công trên điện thoại
+   của mình — bán hàng vẫn làm trên tài khoản quầy chung. */
+const MH_STAFF_ACTIONS = ['me', 'logout', ...MH_CC_ACTIONS];
 
 function mhRequireUser(): array {
   $u = mhCurrentUser();
   if ($u && $u['role'] === 'barber' && !in_array($GLOBALS['action'] ?? '', MH_BARBER_ACTIONS, true))
     mhFail('Tài khoản thợ không dùng được mục này.', 403);
+  if ($u && $u['role'] === 'staff' && !in_array($GLOBALS['action'] ?? '', MH_STAFF_ACTIONS, true))
+    mhFail('Tài khoản nhân viên chỉ dùng để chấm công.', 403);
   if (!$u) {
     /* Mã riêng cho "hết phiên": 401 còn dùng cho "sai mật khẩu", mà gõ
        nhầm một lần rồi bị văng ra ngoài thì vô lý. */
@@ -1331,14 +1338,118 @@ function mhDrawer(): array {
   return $d;
 }
 
-/* Những người có thể nhận / chốt ca: tài khoản quầy + chủ, và thợ (quán
-   nhỏ, thợ cũng hay đứng quầy). */
+/* Những người có thể nhận / chốt ca: chủ và nhân viên quầy (tài khoản nhân
+   viên riêng). Thợ không đứng quầy. Ai đang chấm công trong ca thì lên đầu.
+   Chưa tạo tài khoản nhân viên nào thì còn tên tài khoản quầy chung. */
 function mhDrawerPeople(): array {
+  $rows = db()->query("SELECT u.name, u.role,
+                              (SELECT a.clock_in_at FROM attendance a WHERE a.user_id = u.id AND a.clock_out_at IS NULL) AS vao
+                         FROM users u WHERE u.active = 1 AND u.role IN ('owner','staff','counter')
+                        ORDER BY (vao IS NULL), CASE u.role WHEN 'staff' THEN 0 WHEN 'owner' THEN 1 ELSE 2 END, u.name")->fetchAll();
+  $coNv = false;
+  foreach ($rows as $r) if ($r['role'] === 'staff') $coNv = true;
   $ten = [];
-  foreach (db()->query("SELECT name FROM users WHERE active = 1 AND role IN ('owner','counter') ORDER BY role DESC, name")->fetchAll() as $r)
-    $ten[$r['name']] = ['name' => $r['name'], 'ghi' => 'quầy'];
-  foreach (mhBarbers(true) as $b) if (!isset($ten[$b['name']])) $ten[$b['name']] = ['name' => $b['name'], 'ghi' => 'thợ'];
+  foreach ($rows as $r) {
+    if ($r['role'] === 'counter' && $coNv) continue;
+    if (isset($ten[$r['name']])) continue;
+    $ten[$r['name']] = ['name' => $r['name'], 'ghi' => $r['role'] === 'owner' ? 'chủ' : 'quầy',
+                        'in_shift' => $r['vao'] !== null];
+  }
   return array_values($ten);
+}
+
+/* ---------------- chấm công (mã 6 số như bên gym) ---------------- */
+
+const MH_CODE_PERIOD = 30;      // giây — mã trên máy quầy đổi mỗi 30 giây
+const MH_MAX_SHIFT_HOURS = 14;  // ca dài hơn thì gắn cờ TOO_LONG
+
+function mhSetSetting(string $key, string $value): void {
+  db()->prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      ->execute([$key, $value]);
+}
+
+function mhCcSecret(): string {
+  $s = mhSetting('cc_secret', '');
+  if ($s === '') { $s = bin2hex(random_bytes(32)); mhSetSetting('cc_secret', $s); }
+  return $s;
+}
+
+function mhCcWindow(?int $at = null): int { return intdiv($at ?? time(), MH_CODE_PERIOD); }
+
+/* Rút 6 số từ HMAC theo kiểu TOTP: cùng cửa sổ thì máy quầy và máy chủ ra
+   cùng một mã, không cần lưu mã nào. */
+function mhCcCode(int $w): string {
+  $h   = hash_hmac('sha256', (string)$w, mhCcSecret(), true);
+  $off = ord($h[strlen($h) - 1]) & 0x0f;
+  $num = ((ord($h[$off]) & 0x7f) << 24) | (ord($h[$off + 1]) << 16) | (ord($h[$off + 2]) << 8) | ord($h[$off + 3]);
+  return str_pad((string)($num % 1000000), 6, '0', STR_PAD_LEFT);
+}
+
+/* Nhận cả cửa sổ trước / sau để bù người gõ đúng lúc mã đang đổi. */
+function mhCcVerify(string $input): ?int {
+  $input = preg_replace('/\D/', '', $input);
+  if (strlen($input) !== 6) return null;
+  $now = mhCcWindow();
+  foreach ([$now, $now - 1, $now + 1] as $w) if (hash_equals(mhCcCode($w), $input)) return $w;
+  return null;
+}
+
+/* Một mã chỉ dùng một lần cho mỗi người (mã sống 30 giây — đủ để chấm vào
+   rồi chấm ra luôn nếu không chặn). */
+function mhCcUsed(int $uid, int $w): bool {
+  $st = db()->prepare('SELECT 1 FROM attendance WHERE user_id = ? AND (in_code_window = ? OR out_code_window = ?) LIMIT 1');
+  $st->execute([$uid, $w, $w]);
+  return (bool)$st->fetchColumn();
+}
+
+function mhDistance(float $lat1, float $lng1, float $lat2, float $lng2): int {
+  $R = 6371000.0;
+  $dLat = deg2rad($lat2 - $lat1); $dLng = deg2rad($lng2 - $lng1);
+  $a = sin($dLat / 2) ** 2 + cos(deg2rad($lat1)) * cos(deg2rad($lat2)) * sin($dLng / 2) ** 2;
+  return (int)round($R * 2 * atan2(sqrt($a), sqrt(1 - $a)));
+}
+
+/* Kiểm mã + đọc vị trí. Trả [cửa sổ, lat, lng, mét, xa?]. Sai mã thì dừng
+   luôn. GPS không chặn (giả được, mà máy bắt sóng kém thì khổ người thật) —
+   chỉ ghi lại và gắn cờ cho chủ nhìn. */
+function mhCcGuard(int $uid): array {
+  $w = mhCcVerify((string)inp('code', ''));
+  if ($w === null) out(['ok' => false, 'error' => 'Mã không đúng hoặc đã hết hạn. Nhìn lại màn hình ở quầy.'], 400);
+  if (mhCcUsed($uid, $w)) out(['ok' => false, 'error' => 'Mã này bạn vừa dùng rồi. Đợi mã mới hiện lên.'], 400);
+  $lat = inp('lat'); $lng = inp('lng');
+  if ($lat === null || $lng === null || !is_numeric($lat) || !is_numeric($lng)) return [$w, null, null, null, false];
+  $lat = (float)$lat; $lng = (float)$lng;
+  $sLat = mhSetting('shop_lat'); $sLng = mhSetting('shop_lng');
+  if ($sLat === null || $sLng === null || $sLat === '') return [$w, $lat, $lng, null, false];
+  $d = mhDistance($lat, $lng, (float)$sLat, (float)$sLng);
+  return [$w, $lat, $lng, $d, $d > (int)mhSetting('shop_radius_m', '150')];
+}
+
+function mhCcAddFlag(int $id, string $flag): void {
+  $st = db()->prepare('SELECT flags FROM attendance WHERE id = ?'); $st->execute([$id]);
+  $cur = array_filter(explode(',', (string)$st->fetchColumn()));
+  if (in_array($flag, $cur, true)) return;
+  $cur[] = $flag;
+  db()->prepare('UPDATE attendance SET flags = ? WHERE id = ?')->execute([implode(',', $cur), $id]);
+}
+
+function mhCcHours(array $a, ?int $now = null): float {
+  $end = $a['clock_out_at'] !== null ? (int)$a['clock_out_at'] : ($now ?? time());
+  return round(max(0, $end - (int)$a['clock_in_at']) / 3600, 2);
+}
+
+function mhCcRow(array $r, ?int $now = null): array {
+  return [
+    'id' => (int)$r['id'], 'user_id' => (int)$r['user_id'], 'name' => $r['name'] ?? '', 'role' => $r['role'] ?? '',
+    'date' => $r['work_date'],
+    'in_at' => (int)$r['clock_in_at'], 'out_at' => $r['clock_out_at'] !== null ? (int)$r['clock_out_at'] : null,
+    'in' => date('H:i', (int)$r['clock_in_at']), 'out' => $r['clock_out_at'] !== null ? date('H:i', (int)$r['clock_out_at']) : null,
+    'hours' => mhCcHours($r, $now),
+    'in_dist_m' => $r['in_dist_m'] !== null ? (int)$r['in_dist_m'] : null,
+    'out_dist_m' => $r['out_dist_m'] !== null ? (int)$r['out_dist_m'] : null,
+    'flags' => array_values(array_filter(explode(',', (string)$r['flags']))),
+    'note' => (string)$r['note'],
+  ];
 }
 
 /* Ca mặc định theo giờ: trước 12h ca sáng, trước 17h ca chiều, còn lại ca tối. */

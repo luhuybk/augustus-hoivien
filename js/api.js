@@ -35,6 +35,9 @@ const API = {
 
   isOwner(){ return !!this.user && this.user.role === 'owner'; },
   isBarber(){ return !!this.user && this.user.role === 'barber'; },
+  isStaff(){ return !!this.user && this.user.role === 'staff'; },
+  /* Thợ & nhân viên: tài khoản riêng, không đứng quầy (không phiếu khách, không bán). */
+  isPersonal(){ return this.isBarber() || this.isStaff(); },
 
   /* Ném lỗi kèm câu tiếng Việt của máy chủ — chỗ gọi chỉ việc hiện ra.
      err.code / err.data giữ lại để chỗ gọi xử lý riêng vài trường hợp
