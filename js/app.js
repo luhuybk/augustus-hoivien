@@ -122,14 +122,16 @@ const App = {
   tabs(){
     if (API.isBarber()) return [['bsched', '📅', 'Lịch hẹn'], ['mine', '🧾', 'Hoá đơn'], ['board', '📢', 'Bảng tin'], ['more', '☰', 'Khác']];
     return API.isOwner()
-      ? [['pos', '💳', 'Bán hàng'], ['sched', '📅', 'Lịch hẹn'], ['customers', '👥', 'Khách'], ['day', '📋', 'Sổ ngày'], ['bills', '🧾', 'Hoá đơn'],
+      ? [['pos', '💳', 'Bán hàng'], ['sched', '📅', 'Lịch hẹn'], ['customers', '👥', 'Khách'], ['day', '📋', 'Sổ ngày'], ['ket', '💵', 'Két'], ['bills', '🧾', 'Hoá đơn'],
          ['board', '📢', 'Bảng tin'], ['dash', '📊', 'Tổng quan'], ['payroll', '💰', 'Lương'], ['more', '⚙︎', 'Thiết lập']]
-      : [['pos', '💳', 'Bán hàng'], ['sched', '📅', 'Lịch hẹn'], ['board', '📢', 'Bảng tin'], ['lookup', '🔎', 'Tra khách'], ['day', '📋', 'Báo cáo'], ['more', '☰', 'Khác']];
+      : [['pos', '💳', 'Bán hàng'], ['ket', '💵', 'Két'], ['sched', '📅', 'Lịch hẹn'], ['board', '📢', 'Bảng tin'], ['lookup', '🔎', 'Tra khách'], ['day', '📋', 'Báo cáo'], ['more', '☰', 'Khác']];
   },
 
   /* Tên quán và gợi ý phím tắt chỉ hiện khi thanh tab thành thanh bên
      trái trên máy tính (CSS ẩn đi trên điện thoại). Tab Bảng tin có chấm:
      đỏ = thông báo chưa đọc, vàng = việc của mình hôm nay còn lại. */
+  tabNgan: {pos: 'Bán', sched: 'Lịch', customers: 'Khách', day: 'Sổ', ket: 'Két', bills: 'HĐ', board: 'Tin', dash: 'Tổng', payroll: 'Lương', more: 'Cài'},
+
   drawTabs(){
     const tabs = $('#tabs');
     if (!tabs || tabs.hidden) return;
@@ -138,8 +140,9 @@ const App = {
     const ds = this.tabs();
     tabs.classList.toggle('many', ds.length > 8);
     tabs.innerHTML = `<div class="brand"><b>✂︎ Hội viên</b><small>${esc(this.shop)}</small></div>`
-      + ds.map(([id, ic, ten]) =>
-      `<button data-act="tab" data-id="${id}" class="${root === id ? 'on' : ''}"><span>${ic}${cham(id)}</span>${ten}</button>`).join('')
+      /* Nhiều tab trên điện thoại: hiện tên ngắn (CSS chọn), máy tính vẫn tên đủ. */
+      + ds.map(([id, ic, ten]) => { const ngan = this.tabNgan[id] || ten;
+      return `<button data-act="tab" data-id="${id}" class="${root === id ? 'on' : ''}" title="${esc(ten)}"><span>${ic}${cham(id)}</span><em class="tfull">${ten}</em><em class="tshort">${ngan}</em></button>`; }).join('')
       + `<div class="hint"><kbd>/</kbd> tìm khách<br><kbd>Esc</kbd> đóng thẻ</div>`;
   },
 
@@ -320,6 +323,21 @@ const App = {
         view.innerHTML = Views.day(this.data.day);
         this.shiftLive();
         break;
+      case 'ket':
+        this.data.ket = await API.call('drawer');
+        this.ketNhan = this.data.ket.drawer.received;
+        this.ketUi = this.ketUi || {};
+        view.innerHTML = Views.ket(this.data.ket, this.ketUi);
+        break;
+      case 'ketGc':
+        if (!this.data.ket || this.gc.fresh){ this.data.ket = await API.call('drawer'); this.gc.fresh = false; this.gcMacDinh(); }
+        view.innerHTML = Views.ketGc(this.data.ket, this.gc);
+        this.gcLive();
+        break;
+      case 'ketDone': view.innerHTML = Views.ketDone(this.gcRes); break;
+      case 'ketBb':
+        view.innerHTML = Views.ketBb(await API.call('drawer_get', {id: s.id}));
+        break;
       case 'more': {
         let ts = null;
         if (!API.isOwner() && !API.isBarber()) try{ ts = (await API.call('tiers')).rows; }catch(e){}
@@ -415,6 +433,68 @@ const App = {
     const y = window.scrollY;
     $('#view').innerHTML = Views.services(this.data.svcEdit, this.data.svcGroups);
     window.scrollTo(0, y);
+  },
+
+  /* ----- két & giao ca ----- */
+  gcMacDinh(){
+    const d = this.data.ket, k = d.drawer, gc = this.gc;
+    const coTen = n => d.people.some(p => p.name === n);
+    if (gc.mode === 'close' && k.received){ gc.ca = k.received.shift_name; if (!gc.who && coTen(k.received.who)) gc.who = k.received.who; }
+    if (!gc.ca) gc.ca = d.shift_now;
+    if (!gc.who && coTen(d.me) && API.isOwner()) gc.who = d.me;
+  },
+
+  gcVe(){ const y = window.scrollY; $('#view').innerHTML = Views.ketGc(this.data.ket, this.gc); window.scrollTo(0, y); this.gcLive(); },
+
+  /* Gõ số đếm → cập nhật lệch / rút mang về ngay, không vẽ lại cả màn. */
+  gcLive(){
+    const d = this.data.ket, gc = this.gc;
+    if (!d || !$('#gcDem')) return;
+    const n = v => Number(String(v == null ? '' : v).replace(/\D/g, '')) || 0;
+    const exp = d.drawer.expected_cash, box = $('#gcLech');
+    const coSo = gc.dem != null && gc.dem !== '';
+    const lech = n(gc.dem) - exp;
+    if (!coSo){ box.className = 'diffbox'; box.textContent = 'Đếm két rồi nhập số vào ô trên.'; }
+    else {
+      box.className = 'diffbox ' + (lech === 0 ? 'ok' : 'bad');
+      box.textContent = lech === 0 ? 'Khớp từng đồng ✓' : (lech > 0 ? 'Dư ' : 'Thiếu ') + tien(Math.abs(lech)) + ' — đếm lại, hoặc ghi lý do bên dưới';
+    }
+    const h = $('#gcNoteHint');
+    if (h){ h.textContent = coSo && lech ? '— có lệch, bắt buộc ghi lý do' : '(không bắt buộc)'; h.style.color = coSo && lech ? 'var(--warn)' : ''; }
+    if ($('#gcDeLai')) $('#gcDeLai').textContent = coSo ? tien(n(gc.dem)) : '—';
+    if ($('#gcRa')) $('#gcRa').textContent = coSo ? tien(n(gc.dem) - n(gc.de)) : '—';
+  },
+
+  async gcLuu(el){
+    const gc = this.gc, d = this.data.ket, k = d.drawer;
+    const n = v => Number(String(v == null ? '' : v).replace(/\D/g, '')) || 0;
+    if (gc.mode !== 'rut' && !gc.who) return toast(gc.mode === 'open' ? 'Chọn người nhận ca.' : 'Chọn người chốt ca.', 'bad');
+    if (gc.dem == null || gc.dem === '') return toast('Đếm két rồi nhập số tiền đếm được.', 'bad');
+    const lech = n(gc.dem) - k.expected_cash;
+    if (lech && (gc.note || '').trim().length < 3) { $('#gcNote') && $('#gcNote').focus(); return toast('Két ' + (lech > 0 ? 'dư ' : 'thiếu ') + tien(Math.abs(lech)) + ' — ghi lý do vào ô ghi chú.', 'bad'); }
+    if (gc.mode === 'rut' && (gc.de == null || gc.de === '')) return toast('Nhập số tiền để lại (0 nếu rút hết).', 'bad');
+    if (gc.mode === 'rut' && n(gc.de) > n(gc.dem)) return toast('Để lại không thể nhiều hơn số đếm được.', 'bad');
+    const nut = {open: 'Xác nhận nhận ca', close: 'Chốt ca', rut: 'Rút két'}[gc.mode];
+    if (!this.hoiLai(el, 'Chắc chắn? Bấm lần nữa')) return;
+    el.disabled = true;
+    try{
+      const r = await API.call({open: 'drawer_open', close: 'drawer_close', rut: 'drawer_rut'}[gc.mode],
+        {who: gc.who, shift_name: gc.ca, counted_cash: n(gc.dem), keep_cash: n(gc.de), expected_cash: k.expected_cash, note: gc.note || ''});
+      this.gcRes = r;
+      this.ketNhan = gc.mode === 'open' ? {shift_name: r.shift_name, who: r.who} : null;
+      this.data.ket = null;
+      toast(r.diff ? 'Đã lưu — két ' + (r.diff > 0 ? 'dư ' : 'thiếu ') + tien(Math.abs(r.diff)) : 'Đã lưu ✓', r.diff ? '' : 'ok');
+      this.stack = [{name: 'ket'}, {name: 'ketDone'}];
+      window.scrollTo(0, 0);
+      return this.render();
+    }catch(e){
+      if (e.code === 'changed' && e.data && e.data.drawer){
+        d.drawer = e.data.drawer;
+        $('#view').innerHTML = Views.ketGc(d, gc);
+        this.gcLive();
+      } else if (el.isConnected){ el.disabled = false; el.textContent = nut; el.dataset.sure = ''; el.classList.remove('hoi'); }
+      throw e;
+    }
   },
 
   /* Chốt ca: gõ tiền đầu ca / tiền đếm được → cập nhật "phải có" và
@@ -580,6 +660,8 @@ const App = {
     let r;
     /* Lỗi thì thôi — bán hàng vẫn chạy với phiếu đang có trên máy. */
     try{ r = await API.call('tickets'); }catch(e){ return; }
+    this.ketNhan = r.ket || null;
+    const kb = $('#ketbar'); if (kb) kb.innerHTML = Views.ketBanner();
     const thay = this.tixMerge(r.rows);
     if (quiet && this.cur.name === 'pos'){
       this.drawTixBar();
@@ -1488,6 +1570,16 @@ const App = {
         }
 
         /* ----- chốt ca ----- */
+        case 'ketMo':
+          this.gc = {mode: el.dataset.m, who: '', ca: '', to: {}, dem: '', de: null, note: '', fresh: true};
+          return this.push({name: 'ketGc'});
+        case 'gcWho': this.gc.who = el.dataset.v; return this.gcVe();
+        case 'gcCa':  this.gc.ca = el.dataset.v; return this.gcVe();
+        case 'gcDe':  this.gc.de = el.dataset.v; return this.gcVe();
+        case 'gcLuu': return this.gcLuu(el);
+        case 'ketBb': return this.push({name: 'ketBb', id});
+        case 'ketDc': this.ketUi.dc = !this.ketUi.dc; $('#view').innerHTML = Views.ket(this.data.ket, this.ketUi); return;
+        case 'ketMvKind': this.ketUi.mvKind = el.dataset.v; $('#view').innerHTML = Views.ket(this.data.ket, this.ketUi); return;
         case 'shiftEdit':   this.shiftUi = {date: this.data.day.date, edit: true}; return this.render();
         case 'shiftCancel': this.shiftUi = {date: this.data.day.date}; return this.render();
         case 'shiftClose': {
@@ -1954,6 +2046,25 @@ const App = {
       else if (so.length === 4 || so.length >= 10 || !so) this.posSearch();
       return;
     }
+    if (this.gc && t.closest && t.closest('.ketgc')){
+      if (t.dataset.money !== undefined) this.dinhDangTien(t);
+      if (t.dataset.to !== undefined){
+        this.gc.to[t.dataset.to] = t.value.replace(/\D/g, '');
+        const tong = Object.entries(this.gc.to).reduce((a, [v, sl]) => a + Number(v) * (Number(sl) || 0), 0);
+        const tt = $(`[data-tt="${t.dataset.to}"]`);
+        if (tt) tt.textContent = Number(this.gc.to[t.dataset.to]) ? '= ' + tienGon(Number(this.gc.to[t.dataset.to]) * Number(t.dataset.to)) : '';
+        this.gc.dem = tong ? String(tong) : '';
+        const o = $('#gcDem'); if (o) o.value = soTien(tong);
+      }
+      if (t.id === 'gcDem') this.gc.dem = t.value.replace(/\D/g, '');
+      if (t.id === 'gcDe') this.gc.de = t.value.replace(/\D/g, '');
+      if (t.id === 'gcNote') this.gc.note = t.value;
+      return this.gcLive();
+    }
+    if (t.closest && t.closest('#ketMvForm, #ketDcForm')){
+      if (t.dataset.money !== undefined) this.dinhDangTien(t);
+      return;
+    }
     if (/^sh(Open|Count|Keep|Note)$/.test(t.id)){
       if (t.dataset.money !== undefined) this.dinhDangTien(t);
       this.shiftUi[{shOpen: 'opening', shCount: 'counted', shKeep: 'keep', shNote: 'note'}[t.id]] = t.value;
@@ -2195,6 +2306,21 @@ const App = {
       if (f.classList.contains('resForm')){
         await API.call('report_resolve', {id: Number(f.dataset.id), reply: v.reply});
         toast('Đã đánh dấu xử lý xong', 'ok');
+        return this.render();
+      }
+      if (f.id === 'ketMvForm'){
+        const loai = (this.ketUi && this.ketUi.mvKind) || 'chi', so = Number(String(v.amount).replace(/\D/g, '')) || 0;
+        await API.call('cash_move_add', {kind: loai === 'rut' ? 'rut' : 'move', note: v.note || '',
+                                         amount: loai === 'chi' ? -so : so});
+        toast(loai === 'rut' ? 'Đã ghi chủ rút ' + tien(so) : 'Đã ghi', 'ok');
+        return this.render();
+      }
+      if (f.id === 'ketDcForm'){
+        const k = this.data.ket.drawer;
+        await API.call('cash_adjust', {amount: Number(String(v.amount).replace(/\D/g, '')) || 0,
+                                       from: k.opening_cash + k.adjust_cash, note: v.note || ''});
+        this.ketUi.dc = false;
+        toast('Đã chỉnh tiền đầu ca', 'ok');
         return this.render();
       }
       if (f.id === 'moveForm'){

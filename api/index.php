@@ -654,6 +654,8 @@ case 'bill_create': {
                  $promo && $q['promo_used'] ? $promo['id'] : null,
                  $buoc[0] ? json_encode($buoc[0], JSON_UNESCAPED_UNICODE) : '', $buoc[1], $buoc[2]]);
   $vid = (int)$pdo->lastInsertId();
+  /* Chủ ghi bù hoá đơn ngày cũ: tiền đó không nằm trong két đang mở. */
+  if ($date < mhToday() && !$offAt) $pdo->exec("UPDATE visits SET close_id = 0 WHERE id = $vid");
   $ins = $pdo->prepare('INSERT INTO visit_items (visit_id, service_id, name, kind, qty, price, list_price, disc, mdisc, detail, guest, barber_id)
                          VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
   foreach ($lines as $i => $l)
@@ -691,7 +693,9 @@ case 'bill_create': {
    mà quên chưa tính tiền vẫn hiện (kèm ngày) để quầy xử lý. */
 case 'tickets': {
   mhRequireUser();
-  out(['ok' => true, 'rows' => array_map('mhTicketRow', mhTickets("t.status = 'open'", [])), 'now' => time()]);
+  $nh = db()->query('SELECT shift_name, who, at FROM drawer_opens WHERE close_id IS NULL ORDER BY at DESC LIMIT 1')->fetch();
+  out(['ok' => true, 'rows' => array_map('mhTicketRow', mhTickets("t.status = 'open'", [])), 'now' => time(),
+       'ket' => $nh ? ['shift_name' => $nh['shift_name'], 'who' => $nh['who'], 'at' => (int)$nh['at']] : null]);
 }
 
 /* Lưu phiếu: máy quầy gửi nguyên trạng hoá đơn đang lập. Phiếu đã tính tiền
@@ -1540,7 +1544,15 @@ case 'day': {
   $phieuHuy = $owner ? array_map(function ($t) { return mhTicketRow($t, false); },
                                  mhTickets("t.status = 'cancelled' AND t.open_date = ?", [$date])) : [];
   $phieuMo = array_map(function ($t) { return mhTicketRow($t, false); }, mhTickets("t.status = 'open' AND t.open_date <= ?", [$date]));
+  $st = db()->prepare('SELECT c.*, u.name AS by_name FROM drawer_closes c LEFT JOIN users u ON u.id = c.user_id
+                        WHERE c.work_date = ? ORDER BY c.closed_at');
+  $st->execute([$date]);
+  $closes = array_map('mhCloseRow', $st->fetchAll());
+  $st = db()->prepare('SELECT * FROM drawer_opens WHERE work_date = ? ORDER BY at');
+  $st->execute([$date]);
+  $opens = array_map(function ($o) { return mhOpenRow($o) + ['close_id' => $o['close_id'] !== null ? (int)$o['close_id'] : null]; }, $st->fetchAll());
   out(['ok' => true, 'date' => $date, 'visits' => $visits, 'gifts' => $gifts, 'moves' => $moves, 'close' => $close,
+       'closes' => $closes, 'opens' => $opens, 'drawer' => $date === mhToday() ? mhDrawer() : null,
        'tickets_cancelled' => $phieuHuy, 'tickets_open' => $date === mhToday() ? $phieuMo : [],
        'missing_reports' => array_map('mhReportRow', $st->fetchAll()),
        'prev_keep' => $truoc ? (int)$truoc['keep'] : null, 'prev_date' => $truoc ? $truoc['close_date'] : null,
@@ -1805,7 +1817,12 @@ case 'dashboard': {
   }
   usort($sinhNhat, function ($a, $b) { return strcmp($a['birthday'], $b['birthday']); });
 
-  out(['ok' => true,
+  /* Két hôm nay: những lần chốt / rút bị lệch — chủ soát ngay ở Tổng quan. */
+  $st = db()->prepare("SELECT kind, shift_name, who, diff FROM drawer_closes WHERE work_date = ? AND diff <> 0 ORDER BY closed_at");
+  $st->execute([mhToday()]);
+  $ketLech = array_map(function ($r) { return ['kind' => $r['kind'], 'shift_name' => $r['shift_name'], 'who' => $r['who'], 'diff' => (int)$r['diff']]; }, $st->fetchAll());
+
+  out(['ok' => true, 'ket_lech' => $ketLech,
        'birthdays' => $sinhNhat, 'bday_missing' => $thieuNgay,
        'barbers' => array_map(function ($r) {
          return ['id' => (int)$r['id'], 'name' => $r['name'], 'visits' => (int)$r['n'], 'customers' => (int)$r['k'],
@@ -1878,11 +1895,12 @@ case 'import': {
                                amount = CASE WHEN pay_cash + pay_transfer = 0 THEN ? ELSE amount END,
                                tip = CASE WHEN pay_cash + pay_transfer = 0 THEN ? ELSE tip END,
                                pay_cash = CASE WHEN pay_cash + pay_transfer = 0 THEN ? ELSE pay_cash END,
-                               pay_transfer = CASE WHEN pay_cash + pay_transfer = 0 THEN ? ELSE pay_transfer END
+                               pay_transfer = CASE WHEN pay_cash + pay_transfer = 0 THEN ? ELSE pay_transfer END,
+                               close_id = CASE WHEN pay_cash + pay_transfer = 0 THEN 0 ELSE close_id END
                              WHERE id = ?');
   $insV     = $pdo->prepare("INSERT INTO visits (customer_id, visit_date, visit_time, amount, subtotal, discount, tip, pay_cash, pay_transfer,
-                                                 source, kv_invoice, barber_id, created_at, created_by)
-                             VALUES (?,?,?,?,?,?,?,?,?,'import',?,?,?,?)");
+                                                 source, kv_invoice, barber_id, created_at, created_by, close_id)
+                             VALUES (?,?,?,?,?,?,?,?,?,'import',?,?,?,?,0)");
   $insI     = $pdo->prepare('INSERT INTO visit_items (visit_id, service_id, kv_code, name, kind, qty, price, list_price, disc) VALUES (?,?,?,?,?,?,?,?,?)');
   /* Hoá đơn đã nhập bằng bản app trước (chưa đọc cột tiền mặt / chuyển
      khoản / thu khác): nhập lại file là điền bù. */
@@ -2167,55 +2185,138 @@ case 'payroll_kpi_save': {
   out(['ok' => true, 'closed' => null] + mhPayroll($m));
 }
 
-/* ===== chốt ca ===== */
+/* ===== két & giao ca ===== */
 
+/* Khoản ngoài luồng: − chi ra (mua đá…), + thu vào; chủ rút tiền giữa ca
+   (kind rut, ghi số âm). Vào két đang mở. */
 case 'cash_move_add': {
   $u = mhRequireUser();
-  $date = shiftDate($u);
+  $kind = inp('kind') === 'rut' ? 'rut' : 'move';
+  if ($kind === 'rut' && !mhIsOwner($u)) out(['ok' => false, 'error' => 'Chỉ chủ quán rút tiền khỏi két.'], 403);
   $amt = (int)inp('amount', 0); $note = trim((string)inp('note', ''));
+  if ($kind === 'rut') { $amt = -abs($amt); if ($note === '') $note = 'Chủ rút tiền'; }
   if ($amt === 0 || abs($amt) > 50000000) out(['ok' => false, 'error' => 'Nhập số tiền.'], 400);
   if ($note === '') out(['ok' => false, 'error' => 'Ghi nội dung (mua đá, thu hộ…).'], 400);
-  db()->prepare('INSERT INTO cash_moves (move_date, amount, note, created_at, created_by) VALUES (?,?,?,?,?)')
-      ->execute([$date, $amt, mb_substr($note, 0, 200), time(), $u['id']]);
-  mhAudit($u['id'], 'cash_move', "$date · $note · $amt");
-  out(['ok' => true]);
+  db()->prepare('INSERT INTO cash_moves (move_date, amount, note, kind, created_at, created_by) VALUES (?,?,?,?,?,?)')
+      ->execute([mhToday(), $amt, mb_substr($note, 0, 200), $kind, time(), $u['id']]);
+  mhAudit($u['id'], $kind === 'rut' ? 'cash_withdraw' : 'cash_move', "$note · $amt");
+  out(['ok' => true, 'drawer' => mhDrawer()]);
 }
 
+/* Chỉ bỏ được khoản còn trong két đang mở — khoản đã chốt nằm trong biên
+   bản, bỏ đi là biên bản không còn khớp với thứ người đếm đã thấy. */
 case 'cash_move_del': {
   $u = mhRequireOwner();
   $st = db()->prepare('SELECT * FROM cash_moves WHERE id = ?'); $st->execute([(int)inp('id', 0)]);
   $m = $st->fetch();
   if (!$m || $m['void_at'] !== null) out(['ok' => false, 'error' => 'Không tìm thấy.'], 404);
+  if ($m['close_id'] !== null) out(['ok' => false, 'error' => 'Khoản này đã chốt vào biên bản ca — không bỏ được nữa.'], 409);
   db()->prepare('UPDATE cash_moves SET void_at = ?, void_by = ? WHERE id = ?')->execute([time(), $u['id'], $m['id']]);
   mhAudit($u['id'], 'cash_move_del', $m['move_date'] . ' · ' . $m['note'] . ' · ' . $m['amount']);
-  out(['ok' => true]);
+  out(['ok' => true, 'drawer' => mhDrawer()]);
 }
 
-/* Chốt ca: quầy nhập tiền đầu ca và tiền đếm được trong tủ; mọi con số
-   khác máy chủ tự cộng từ hoá đơn. Chốt lại trong ngày thì ghi đè. */
-case 'shift_close': {
-  $u = mhRequireUser();
-  $date = shiftDate($u);
-  $opening = max(0, (int)inp('opening', 0));
-  $counted = max(0, (int)inp('counted', 0));
-  $keep = max(0, (int)inp('keep', 0));
-  if ($keep > $counted) out(['ok' => false, 'error' => 'Tiền để lại tủ không thể nhiều hơn tiền đếm được.'], 400);
-  if (!mhIsOwner($u)) {
-    $st = db()->prepare('SELECT 1 FROM shift_close WHERE close_date = ?'); $st->execute([$date]);
-    if ($st->fetchColumn()) out(['ok' => false, 'error' => 'Ca hôm nay đã chốt rồi — muốn chốt lại thì nhờ chủ quán.'], 409);
-  }
-  $c = mhShiftCalc($date, $opening);
-  $diff = $counted - $c['expected'];
-  $note = mb_substr(trim((string)inp('note', '')), 0, 300);
-  if ($diff !== 0 && $note === '') out(['ok' => false, 'code' => 'need_note',
-       'error' => 'Tiền trong tủ lệch ' . number_format($diff, 0, ',', '.') . 'đ — ghi lý do vào ô ghi chú rồi chốt.'], 400);
-  db()->prepare('INSERT OR REPLACE INTO shift_close (close_date, opening, cash_sales, transfer, tips_out, moves, expected, counted, diff, keep, note, closed_at, closed_by)
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
-      ->execute([$date, $opening, $c['cash_sales'], $c['transfer'], $c['tips_out'], $c['moves'], $c['expected'],
-                 $counted, $diff, $keep, $note, time(), $u['id']]);
-  mhAudit($u['id'], 'shift_close', "$date · phải có " . $c['expected'] . " · đếm $counted · lệch $diff");
-  out(['ok' => true, 'diff' => $diff]);
+/* Chủ chỉnh tiền đầu ca: gõ số ĐÚNG đang nằm trong két lúc đầu ca, máy ghi
+   phần chênh thành một khoản "chỉnh" — biên bản cũ giữ nguyên. */
+case 'cash_adjust': {
+  $u = mhRequireOwner();
+  $moi = (int)inp('amount', -1);
+  if ($moi < 0 || $moi > 100000000) out(['ok' => false, 'error' => 'Số tiền đầu ca không hợp lệ.'], 400);
+  $pdo = db();
+  $pdo->exec('BEGIN IMMEDIATE');
+  try {
+    $d = mhDrawer();
+    $cu = $d['opening_cash'] + $d['adjust_cash'];
+    if (inp('from') !== null && (int)inp('from') !== $cu) {
+      $pdo->exec('ROLLBACK');
+      out(['ok' => false, 'code' => 'changed', 'error' => 'Tiền đầu ca vừa đổi thành ' . number_format($cu, 0, ',', '.') . 'đ — xem lại rồi chỉnh.'], 409);
+    }
+    if ($moi === $cu) { $pdo->exec('ROLLBACK'); out(['ok' => false, 'error' => 'Số này đúng bằng tiền đầu ca hiện tại rồi.'], 400); }
+    $ghi = trim((string)inp('note', ''));
+    $ly = 'Chỉnh đầu ca ' . number_format($cu, 0, ',', '.') . 'đ → ' . number_format($moi, 0, ',', '.') . 'đ' . ($ghi !== '' ? ' · ' . mb_substr($ghi, 0, 150) : '');
+    $pdo->prepare("INSERT INTO cash_moves (move_date, amount, note, kind, created_at, created_by) VALUES (?,?,?,'dc',?,?)")
+        ->execute([mhToday(), $moi - $cu, $ly, time(), $u['id']]);
+    $pdo->exec('COMMIT');
+  } catch (Throwable $e) { try { $pdo->exec('ROLLBACK'); } catch (Throwable $e2) {} throw $e; }
+  mhAudit($u['id'], 'cash_adjust', $ly);
+  out(['ok' => true, 'drawer' => mhDrawer()]);
 }
+
+case 'drawer': {
+  $u = mhRequireUser();
+  $phieu = mhTickets("t.status = 'open'", []);
+  out(['ok' => true, 'drawer' => mhDrawer(), 'moves' => mhDrawerMoves(null),
+       'bills' => mhVisitList('v.close_id IS NULL AND v.void_at IS NULL', [], 300),
+       'people' => mhDrawerPeople(), 'shifts' => MH_CA, 'shift_now' => mhCaTheoGio(), 'me' => $u['name'],
+       'tip_monthly' => mhTipMonthly(), 'tickets_open' => count($phieu), 'now' => time(),
+       'closes' => array_map('mhCloseRow', (function () {
+         $st = db()->prepare('SELECT * FROM drawer_closes WHERE work_date = ? ORDER BY closed_at DESC'); $st->execute([mhToday()]); return $st->fetchAll(); })())]);
+}
+
+/* Nhận ca: người vào ca đếm két, đối chiếu với số ca trước để lại. */
+case 'drawer_open': {
+  $u = mhRequireUser();
+  $ai = ketNguoi($u); $ca = ketCa(); $dem = ketDem();
+  $pdo = db();
+  $pdo->exec('BEGIN IMMEDIATE');
+  try {
+    $d = mhDrawer();
+    if ($d['received']) {
+      $pdo->exec('ROLLBACK');
+      $r = $d['received'];
+      out(['ok' => false, 'code' => 'received', 'error' => $r['shift_name'] . ' (' . $r['who'] . ' nhận lúc ' . date('H:i', $r['at'])
+           . ') chưa chốt — chốt ca đó trước rồi mới nhận ca mới.'], 409);
+    }
+    ketKhop($d, 'nhận ca');
+    $ghi = ketGhiChu($dem - $d['expected_cash']);
+    $now = time();
+    $pdo->prepare('INSERT INTO drawer_opens (work_date, shift_name, who, user_id, at, cash_expected, cash_counted, note) VALUES (?,?,?,?,?,?,?,?)')
+        ->execute([mhToday($now), $ca, $ai, $u['id'], $now, $d['expected_cash'], $dem, $ghi]);
+    $pdo->exec('COMMIT');
+  } catch (Throwable $e) { try { $pdo->exec('ROLLBACK'); } catch (Throwable $e2) {} throw $e; }
+  mhAudit($u['id'], 'drawer_open', "$ca · $ai · két {$d['expected_cash']} đếm $dem");
+  out(['ok' => true, 'kind' => 'open', 'shift_name' => $ca, 'who' => $ai, 'expected_cash' => $d['expected_cash'],
+       'counted_cash' => $dem, 'diff' => $dem - $d['expected_cash']]);
+}
+
+case 'drawer_close': {
+  $u = mhRequireUser();
+  $r = ketChot($u, 'close', ketNguoi($u), ketCa(), ketDem(), 0, 'chốt ca');
+  mhAudit($u['id'], 'drawer_close', "#{$r['id']} {$r['shift_name']} · {$r['who']} · phải có {$r['expected_cash']} đếm {$r['counted_cash']}");
+  out($r);
+}
+
+/* Rút két cuối ngày (chủ): đếm, mang tiền về, để lại tiền mặc định cho sáng mai. */
+case 'drawer_rut': {
+  $u = mhRequireOwner();
+  $dem = ketDem();
+  $de = (int)inp('keep_cash', -1);
+  if ($de < 0 || $de > $dem) out(['ok' => false, 'error' => 'Tiền để lại phải từ 0 tới số đếm được.'], 400);
+  $r = ketChot($u, 'rut', $u['name'], '', $dem, $de, 'rút két');
+  mhAudit($u['id'], 'drawer_rut', "#{$r['id']} phải có {$r['expected_cash']} đếm $dem để lại $de");
+  out($r);
+}
+
+/* Một biên bản: con số chụp lúc chốt + hoá đơn, khoản ngoài luồng, lần nhận ca. */
+case 'drawer_get': {
+  $u = mhRequireUser();
+  $st = db()->prepare('SELECT c.*, u.name AS by_name FROM drawer_closes c LEFT JOIN users u ON u.id = c.user_id WHERE c.id = ?');
+  $st->execute([(int)inp('id', 0)]);
+  $c = $st->fetch();
+  if (!$c) out(['ok' => false, 'error' => 'Không tìm thấy biên bản.'], 404);
+  if (!mhIsOwner($u) && $c['work_date'] !== mhToday()) out(['ok' => false, 'error' => 'Quầy chỉ xem biên bản hôm nay.'], 403);
+  $st = db()->prepare('SELECT * FROM drawer_opens WHERE close_id = ? ORDER BY at');
+  $st->execute([(int)$c['id']]);
+  $bills = mhVisitList('v.close_id = ?', [(int)$c['id']], 500);
+  if (!mhIsOwner($u)) foreach ($bills as &$b) $b['customer_phone'] = mhMask((string)$b['customer_phone']);
+  unset($b);
+  out(['ok' => true, 'close' => mhCloseRow($c), 'opens' => array_map('mhOpenRow', $st->fetchAll()),
+       'moves' => mhDrawerMoves((int)$c['id']), 'bills' => $bills]);
+}
+
+/* Kiểu chốt theo ngày cũ — đã thay bằng két theo ca. */
+case 'shift_close':
+  out(['ok' => false, 'error' => 'Chốt ca giờ làm ở mục 💵 Két — tải lại trang.'], 410);
 
 /* Chốt: chụp lại bảng lương. Sau đó đổi tiền công dịch vụ, huỷ hoá đơn
    cũ… cũng không làm lệch tháng đã trả. */

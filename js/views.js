@@ -518,6 +518,7 @@ const Views = {
       ${head('Bán hàng', false, owner ? `<input type="date" id="posDate" class="inp" style="width:auto;padding:8px" value="${esc(st.date || App.today)}" max="${esc(App.today)}" title="Chủ quán ghi bù ngày cũ được">` : '')}
       <div id="qbar">${this.queueBar(App.queue, App.qOpen)}</div>
       ${this.noticeBar()}
+      <div id="ketbar">${this.ketBanner()}</div>
       <div id="tixbar">${this.posTix(App.tix, st)}</div>
       ${st.booking ? `<p class="note" style="margin-top:-4px">📅 Tính tiền cho lịch hẹn ${esc(st.bookingLabel || '')} — thanh toán xong lịch tự đánh dấu "đã tính tiền".</p>`
                    : this.posBookings(data.bookings, data.barbers || [])}
@@ -798,7 +799,12 @@ const Views = {
         ✅ Còn ${d.tasks_left.length} việc hôm nay chưa xong: ${d.tasks_left.map(t => esc(t.title) + (t.late ? ' (trễ)' : '')).join(', ')} — làm rồi tick ở Bảng tin trước khi chốt ca ›</button>` : ''}
       ${d.tickets_open && d.tickets_open.length ? `<button class="note dashlink" data-act="tab" data-id="pos" style="color:var(--warn);margin-top:14px">
         👥 Còn ${d.tickets_open.length} phiếu khách chưa tính tiền: ${d.tickets_open.map(t => esc(t.label || 'Khách') + (t.date < App.today ? ' (từ ' + ngayNgan(t.date) + ')' : '')).join(', ')} — tính tiền hoặc huỷ trước khi chốt ca ›</button>` : ''}
-      ${this.shift(d, con)}
+      ${homNay && d.drawer ? `<button class="card ketlink" data-act="tab" data-id="ket"><div class="grow"><b>💵 Két & giao ca</b>
+          <div class="dim">${d.drawer.received ? '🔓 ' + esc(d.drawer.received.shift_name) + ' · ' + esc(d.drawer.received.who) + ' đang giữ ca' : 'Chưa ai nhận ca'} · két phải có ${tien(d.drawer.expected_cash)}</div></div>
+          <span class="go">›</span></button>` : ''}
+      ${d.closes && d.closes.length ? `<div class="card"><h3>Biên bản chốt ca ${homNay ? 'hôm nay' : ngay(d.date)} (${d.closes.length})</h3>${this.ketList(d.closes)}
+          ${d.opens.some(o => o.diff) ? `<p class="dim" style="margin:10px 0 0">Nhận ca có lệch: ${d.opens.filter(o => o.diff).map(o => esc(o.shift_name) + ' ' + esc(o.who) + ' ' + (o.diff > 0 ? '+' : '−') + tienGon(Math.abs(o.diff))).join(', ')}</p>` : ''}</div>`
+        : d.close ? this.shift(d, con) : ''}
       ${d.tickets_cancelled && d.tickets_cancelled.length ? this.tixCancelled(d.tickets_cancelled, 'Phiếu bị huỷ hôm nay') : ''}
       <div class="cols">
         ${tho.size ? `<div class="card"><h3>Theo thợ</h3><div class="tblwrap" style="border:0"><table class="tbl" style="font-size:13.5px">
@@ -1374,6 +1380,240 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
       ${d.more ? `<button class="btn" data-act="billsMore" style="margin-top:10px">Xem thêm hoá đơn cũ hơn</button>` : ''}`;
   },
 
+  /* ---------------- két & giao ca (như bên gym) ----------------
+     Vòng một ngày: nhận ca (đếm két) → bán → chốt ca (đếm, để lại hết)
+     → ca sau nhận… → tối chủ rút két, để lại tiền mặc định cho sáng mai. */
+
+  /* Dòng nhắc ở Bán hàng khi chưa ai nhận ca (máy quầy). */
+  ketBanner(){
+    if (API.isOwner() || App.ketNhan === undefined) return '';
+    const k = App.ketNhan;
+    return k ? '' : `<button class="note dashlink ketnhac" data-act="ketMo" data-m="open">🔓 <b>Chưa ai nhận ca</b> — đếm két rồi bấm Nhận ca trước khi bán ›</button>`;
+  },
+
+  /* Các dòng cộng trừ ra "phải có" — dùng ở màn Két, màn chốt và biên bản. */
+  ketDong(k, ghiDau){
+    const dau = v => (v > 0 ? '+' : v < 0 ? '−' : '') + tien(Math.abs(v));
+    const ln = (nhan, v, cls) => `<div class="kd${cls ? ' ' + cls : ''}"><span>${nhan}</span><b class="num">${v}</b></div>`;
+    return `<div class="kdong">
+      ${ln(ghiDau || 'Tiền đầu ca', tien(k.opening_cash))}
+      ${k.adjust_cash ? ln('Chủ chỉnh tiền đầu ca', dau(k.adjust_cash)) : ''}
+      ${k.open_adjust ? ln('Lệch lúc nhận ca', dau(k.open_adjust), 'warn') : ''}
+      ${ln(`+ Tiền mặt thu <span class="dim">· ${k.bills} HĐ</span>`, '+' + tien(k.cash_sales))}
+      ${k.tips_out ? ln('− Tip lấy trong két đưa thợ', '−' + tien(k.tips_out)) : ''}
+      ${k.moves_cash ? ln('± Chi / thu ngoài hoá đơn', dau(k.moves_cash)) : ''}
+      ${k.withdraw_cash ? ln('− Chủ rút giữa ca', '−' + tien(k.withdraw_cash)) : ''}
+      ${ln('Phải có trong két', tien(k.expected_cash), 'tong')}
+    </div>`;
+  },
+
+  ket(d, ui){
+    const k = d.drawer, owner = API.isOwner(), nh = k.received;
+    const gio = t => new Date(t * 1000).toTimeString().slice(0, 5);
+    const lc = k.last_close;
+    const ghiDau = lc ? (lc.kind === 'rut' ? `Đầu ca <span class="dim">· chủ rút két ${ngayNgan(lc.work_date)} ${gio(lc.closed_at)}, để lại</span>`
+                                          : `Đầu ca <span class="dim">· ${esc(lc.shift_name)} ${esc(lc.who)} để lại ${gio(lc.closed_at)}</span>`)
+                      : 'Tiền đầu ca <span class="dim">· lần chốt theo ngày gần nhất để lại</span>';
+    const tip = new Map();
+    if (k.tips_out) d.bills.filter(v => v.tip > 0).forEach(v => tip.set(v.barber_name || '— chưa ghi thợ', (tip.get(v.barber_name || '— chưa ghi thợ') || 0) + v.tip));
+    const ck = d.bills.filter(v => v.pay_transfer > 0);
+    const KIND = {move: '', rut: '💵 Chủ rút', dc: '✏️ Chỉnh đầu ca'};
+    const loai = ui.mvKind || 'chi';
+    return `<div class="wrap ketwrap">
+      ${head('Két & giao ca', false, `<button class="chip" data-act="reload">↻</button>`)}
+      ${nh ? `<div class="ketca ok"><div class="grow"><b>🔓 ${esc(nh.shift_name)} · ${esc(nh.who)}</b>
+            <div class="dim">nhận ca lúc ${gio(nh.at)} · ${nh.cash_diff ? `<b style="color:var(--warn)">két lúc nhận lệch ${nh.cash_diff > 0 ? '+' : '−'}${tien(Math.abs(nh.cash_diff))}</b>` : 'két khớp lúc nhận'}</div></div>
+          <button class="btn pri sm" data-act="ketMo" data-m="close">🔒 Chốt ca</button></div>`
+        : `<div class="ketca chua"><div class="grow"><b>Chưa ai nhận ca</b>
+            <div class="dim">Người vào ca đếm két rồi bấm Nhận ca — lệch với ca trước sẽ ghi vào biên bản, không tính cho ca mình.</div></div>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <button class="btn pri sm" data-act="ketMo" data-m="open">🔓 Nhận ca</button>
+            ${k.bills || k.moves_cash || k.withdraw_cash ? '<button class="btn sm" data-act="ketMo" data-m="close">🔒 Chốt ca</button>' : ''}
+            ${owner ? '<button class="btn sm" data-act="ketMo" data-m="rut">💵 Rút két cuối ngày</button>' : ''}</div></div>`}
+
+      <div class="cols ketcols">
+        <div class="card ketso">
+          <div class="dim">Tiền mặt phải có trong két</div>
+          <div class="big num${k.expected_cash < 0 ? ' bad' : ''}">${tien(k.expected_cash)}</div>
+          ${this.ketDong(k, ghiDau)}
+          <div class="kd ck"><span>🏦 Chuyển khoản trong ca <span class="dim">· ${ck.length} HĐ — không vào két</span></span><b class="num">${tien(k.transfer)}</b></div>
+          ${ck.length ? `<details class="ketck"><summary class="dim">Danh sách chuyển khoản — dò với sao kê</summary>
+            ${ck.map(v => `<div class="kd"><span>${esc(v.visit_time)} · ${esc(v.customer_name || 'Khách lẻ')} <span class="dim">${esc(v.code)}</span></span><b class="num">${tien(v.pay_transfer)}</b></div>`).join('')}</details>` : ''}
+          ${owner ? `<div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
+              <button class="btn sm" data-act="ketDc">✏️ Chỉnh tiền đầu ca</button></div>
+            ${ui.dc ? `<form id="ketDcForm" class="ketdc" autocomplete="off">
+              <div class="dim">Gõ số tiền ĐÚNG đang có trong két lúc đầu ca (hiện máy ghi ${tien(k.opening_cash + k.adjust_cash)}). Biên bản cũ giữ nguyên, máy ghi phần chênh thành một khoản chỉnh.</div>
+              <input class="inp" name="amount" data-money inputmode="numeric" placeholder="Số đúng" required>
+              <input class="inp" name="note" placeholder="Lý do (vd: đếm lại thấy thiếu 20k)">
+              <button class="btn sm pri" type="submit">Lưu</button></form>` : ''}` : ''}
+        </div>
+
+        <div>
+          ${tip.size ? `<div class="card"><h3>💵 Tip lấy trong két đưa thợ</h3>
+            ${[...tip].map(([t, n]) => `<div class="kd"><span>✂︎ ${esc(t)}</span><b class="num">${tien(n)}</b></div>`).join('')}
+            <p class="dim" style="margin:8px 0 0">Đã trừ sẵn trong số phải có.</p></div>` : ''}
+          <div class="card"><h3>± Tiền ra / vào két ngoài hoá đơn</h3>
+            <div class="seg ketseg">
+              <button data-act="ketMvKind" data-v="chi" class="${loai === 'chi' ? 'on' : ''}">− Chi ra</button>
+              <button data-act="ketMvKind" data-v="thu" class="${loai === 'thu' ? 'on' : ''}">+ Thu vào</button>
+              ${owner ? `<button data-act="ketMvKind" data-v="rut" class="${loai === 'rut' ? 'on' : ''}">💵 Chủ rút</button>` : ''}
+            </div>
+            <form id="ketMvForm" class="moveform ketmv" autocomplete="off">
+              <input class="inp" name="amount" data-money inputmode="numeric" placeholder="Số tiền" required>
+              <input class="inp" name="note" placeholder="${loai === 'chi' ? 'Chi cho việc gì (mua đá, ship…)' : loai === 'thu' ? 'Tiền ở đâu ra (chủ bỏ tiền lẻ…)' : 'Ghi chú (không bắt buộc)'}" ${loai === 'rut' ? '' : 'required'}>
+              <button class="btn sm" type="submit">${loai === 'rut' ? 'Rút' : 'Ghi'}</button></form>
+            ${loai === 'rut' ? '<p class="dim" style="margin:6px 0 0">Rút bớt tiền giữa ca — két phải có giảm theo, người chốt ca không bị tính thiếu.</p>' : ''}
+            ${d.moves.length ? `<div class="kdong" style="margin-top:10px">${d.moves.map(m => `<div class="kd"><span>${KIND[m.kind] ? '<b>' + KIND[m.kind] + '</b> · ' : ''}${esc(m.note)}
+                <span class="dim">· ${esc(m.time)}${m.by ? ' · ' + esc(m.by) : ''}</span></span>
+                <b class="num" style="color:${m.amount < 0 ? 'var(--bad)' : 'var(--ok)'}">${m.amount > 0 ? '+' : '−'}${tien(Math.abs(m.amount))}
+                ${owner ? `<button class="link bad" data-act="moveDel" data-id="${m.id}" style="padding:0 0 0 6px">×</button>` : ''}</b></div>`).join('')}</div>`
+              : '<div class="dim" style="margin-top:10px">Ca này chưa có khoản nào.</div>'}
+          </div>
+        </div>
+      </div>
+
+      ${d.closes && d.closes.length ? `<div class="card"><h3>Biên bản hôm nay (${d.closes.length})</h3>${this.ketList(d.closes)}</div>` : ''}
+      <details class="card"><summary><b>Hoá đơn trong ca (${d.bills.length})</b></summary>
+        <div style="margin-top:10px">${d.bills.length ? this.billList(d.bills) : '<div class="dim">Chưa có hoá đơn nào.</div>'}</div></details>
+    </div>`;
+  },
+
+  /* Danh sách biên bản chốt ca / rút két — bấm vào để xem chi tiết. */
+  ketList(ds){
+    const gio = t => new Date(t * 1000).toTimeString().slice(0, 5);
+    return `<div class="list">${ds.map(c => `<button class="item" data-act="ketBb" data-id="${c.id}">
+      <div class="grow"><b>${c.kind === 'rut' ? '💵 Rút két' : '🔒 ' + esc(c.shift_name)} · ${esc(c.who)}</b>
+        <div class="sub num">${gio(c.closed_at)} · phải có ${tien(c.expected_cash)} · đếm ${tien(c.counted_cash)}${c.kind === 'rut'
+          ? ` · rút ${tien(c.counted_cash - c.handover_cash)}, để lại ${tien(c.handover_cash)}` : ` · ${c.bills} HĐ`}</div></div>
+      <span class="badge ${c.diff ? 'lechb' : 'okb'}">${c.diff ? (c.diff > 0 ? 'dư ' : 'thiếu ') + tienGon(Math.abs(c.diff)) : 'khớp'}</span></button>`).join('')}</div>`;
+  },
+
+  /* Màn nhận ca / chốt ca / rút két. gc = {mode, who, ca, to, dem, de, note}. */
+  ketGc(d, gc){
+    const k = d.drawer, mo = gc.mode === 'open', rut = gc.mode === 'rut';
+    const tieuDe = mo ? '🔓 Nhận ca' : rut ? '💵 Rút két cuối ngày' : '🔒 Chốt ca';
+    const n = v => Number(String(v == null ? '' : v).replace(/\D/g, '')) || 0;
+    if (rut && k.received) return `<div class="wrap" style="max-width:640px">${head(tieuDe, true)}
+      <div class="card mdwarn"><b>${esc(k.received.shift_name)} đang do ${esc(k.received.who)} giữ</b>
+        <p class="dim">Chốt ca xong (để lại hết trong két) rồi mới rút két.</p>
+        <button class="btn pri" data-act="ketMo" data-m="close">🔒 Chốt ca ›</button></div></div>`;
+    const MG = [500000, 200000, 100000, 50000, 20000, 10000, 5000, 2000, 1000];
+    const caDaNhan = !mo && !rut && k.received;
+    return `<div class="wrap ketgc" style="max-width:680px">
+      ${head(tieuDe, true)}
+      ${!mo && !rut && d.tickets_open ? `<button class="note dashlink" data-act="tab" data-id="pos" style="color:var(--warn)">👥 Còn ${d.tickets_open} phiếu khách chưa tính tiền — tính tiền hoặc huỷ trước khi chốt ›</button>` : ''}
+      ${!mo && !rut && !k.received ? `<div class="note" style="color:var(--warn)">Ca này chưa ai nhận ca. Vẫn chốt được, nhưng mọi lệch giữa hai ca sẽ tính hết cho ca này.</div>` : ''}
+      ${rut ? `<p class="dim" style="margin:-4px 0 12px">Đếm két, rút tiền mang về, để lại một khoản làm <b>tiền mặc định</b> — sáng mai người nhận ca đếm lại đúng khoản này.</p>` : ''}
+
+      ${rut ? '' : `<div class="card"><h3>${mo ? 'Ai nhận ca?' : 'Ai chốt ca?'}</h3>
+        <div class="chips">${d.people.map(p => `<button class="chip${gc.who === p.name ? ' on' : ''}" data-act="gcWho" data-v="${esc(p.name)}">${esc(p.name)}</button>`).join('')}</div>
+        ${caDaNhan ? `<p class="dim" style="margin:10px 0 0">Chốt <b>${esc(k.received.shift_name)}</b> — ${esc(k.received.who)} nhận lúc ${new Date(k.received.at * 1000).toTimeString().slice(0, 5)}.</p>`
+          : `<h3 style="margin-top:14px">Ca nào?</h3>
+          <div class="chips">${d.shifts.map(c => `<button class="chip${gc.ca === c ? ' on' : ''}" data-act="gcCa" data-v="${esc(c)}">${esc(c)}</button>`).join('')}</div>`}
+      </div>`}
+
+      <div class="card ketso">
+        <div class="dim">${mo ? 'Ca trước để lại — két phải có' : 'Két phải có'}</div>
+        <div class="big num">${tien(k.expected_cash)}</div>
+        ${mo ? '' : this.ketDong(k)}
+      </div>
+
+      <details class="card demto" open><summary><b>Đếm theo từng loại tờ</b> <span class="dim">— tự cộng vào ô bên dưới</span></summary>
+        <div class="menh">${MG.map(v => `<label class="to1"><span class="mg">${tienGon(v)}</span>
+          <input class="inp" data-to="${v}" inputmode="numeric" value="${esc((gc.to || {})[v] || '')}" placeholder="số tờ">
+          <i class="tt" data-tt="${v}">${n((gc.to || {})[v]) ? '= ' + tienGon(n(gc.to[v]) * v) : ''}</i></label>`).join('')}</div>
+      </details>
+
+      <div class="card">
+        <div class="field" style="margin:0"><label><b>Tiền mặt đếm được trong két</b></label>
+          <input class="inp big" id="gcDem" data-money inputmode="numeric" value="${soTien(gc.dem)}" placeholder="đếm rồi nhập"></div>
+        <div class="diffbox" id="gcLech"></div>
+        ${rut ? `<div class="field" style="margin:12px 0 0"><label><b>Để lại làm tiền mặc định sáng mai</b></label>
+          <div class="chips" style="margin-bottom:8px">
+            ${k.float_cash ? `<button class="chip" data-act="gcDe" data-v="${k.float_cash}">Như lần trước · ${tienGon(k.float_cash)}</button>` : ''}
+            ${[300000, 500000, 1000000].filter(v => v !== k.float_cash).map(v => `<button class="chip" data-act="gcDe" data-v="${v}">${tienGon(v)}</button>`).join('')}
+            <button class="chip" data-act="gcDe" data-v="0">Rút hết</button></div>
+          <input class="inp big" id="gcDe" data-money inputmode="numeric" value="${gc.de == null || gc.de === '' ? '' : Number(gc.de) ? soTien(gc.de) : '0'}" placeholder="0"></div>
+          <div class="kd tong" style="margin-top:10px"><span>Rút mang về</span><b class="num" id="gcRa">—</b></div>`
+        : mo ? '' : `<div class="kd tong" style="margin-top:10px"><span>Để lại hết trong két cho ${'ca sau / chủ rút cuối ngày'}</span><b class="num" id="gcDeLai">—</b></div>`}
+      </div>
+
+      <div class="card">
+        <div class="field" style="margin:0"><label>Ghi chú <span class="dim" id="gcNoteHint">(không bắt buộc)</span></label>
+          <input class="inp" id="gcNote" value="${esc(gc.note || '')}" autocomplete="off" placeholder="${mo ? 'vd: ca trước báo đã đưa chủ 50k' : 'vd: thối nhầm, khách nợ…'}"></div>
+      </div>
+      <p class="dim" style="margin:0 0 10px">${mo ? 'Nhận ca xong, số đếm được thành tiền đầu ca của bạn. Lệch (nếu có) ghi vào biên bản giao ca, không tính cho ca của bạn.'
+        : rut ? 'Rút xong, các khoản chưa chốt (bán sau giờ) cũng gom vào biên bản rút két.'
+        : 'Chốt xong, mọi hoá đơn và khoản chi trong ca khoá vào biên bản; ca sau bắt đầu từ số tiền để lại.'}</p>
+      <button class="btn pri" data-act="gcLuu" id="gcBtn">${mo ? 'Xác nhận nhận ca' : rut ? 'Rút két' : 'Chốt ca'}</button>
+    </div>`;
+  },
+
+  ketDone(r){
+    const ten = r.kind === 'open' ? 'Đã nhận ' + esc(r.shift_name) : r.kind === 'rut' ? 'Đã rút két' : 'Đã chốt ' + esc(r.shift_name);
+    return `<div class="wrap" style="max-width:560px">
+      <div class="card done">
+        <div class="tick"${r.diff ? ' style="background:var(--warn)"' : ''}>${r.diff ? '!' : '✓'}</div>
+        <h2 style="text-align:center">${ten}</h2>
+        <p class="dim" style="text-align:center;margin:4px 0 14px">${esc(r.who || '')}</p>
+        <div class="diffbox ${r.diff ? 'bad' : 'ok'}" style="text-align:center">${!r.diff ? 'Khớp từng đồng ✓'
+          : r.kind === 'open' ? 'Két ' + (r.diff > 0 ? 'dư ' : 'thiếu ') + tien(Math.abs(r.diff)) + ' so với ca trước để lại — đã ghi vào biên bản giao ca, không tính cho ca của bạn'
+          : (r.diff > 0 ? 'Dư ' : 'Thiếu ') + tien(Math.abs(r.diff))}</div>
+        <div class="kdong">
+          <div class="kd"><span>Phải có</span><b class="num">${tien(r.expected_cash)}</b></div>
+          <div class="kd"><span>Đếm được</span><b class="num">${tien(r.counted_cash)}</b></div>
+          ${r.kind === 'rut' ? `<div class="kd tong"><span>Rút mang về</span><b class="num">${tien(r.counted_cash - r.handover_cash)}</b></div>
+            <div class="kd"><span>Để lại làm tiền mặc định</span><b class="num">${tien(r.handover_cash)}</b></div>`
+          : r.kind === 'close' ? `<div class="kd"><span>Để lại trong két</span><b class="num">${tien(r.handover_cash)}</b></div>
+            <div class="kd ck"><span>🏦 Chuyển khoản trong ca</span><b class="num">${tien(r.transfer)}</b></div>` : ''}
+        </div>
+        <div class="row" style="gap:10px;margin-top:14px">
+          ${r.id ? `<button class="btn" data-act="ketBb" data-id="${r.id}">Xem biên bản</button>` : ''}
+          <button class="btn pri" data-act="tab" data-id="${r.kind === 'open' ? 'pos' : 'ket'}">${r.kind === 'open' ? 'Vào bán hàng ›' : 'Về Két'}</button>
+        </div>
+      </div></div>`;
+  },
+
+  /* Biên bản một lần chốt ca / rút két. */
+  ketBb(g){
+    const c = g.close, gio = t => t ? new Date(t * 1000).toTimeString().slice(0, 5) : '';
+    const KIND = {move: '', rut: '💵 Chủ rút', dc: '✏️ Chỉnh đầu ca'};
+    return `<div class="wrap" style="max-width:820px">
+      ${head(c.kind === 'rut' ? '💵 Rút két' : '🔒 ' + esc(c.shift_name), true)}
+      <p class="dim" style="margin:-6px 0 12px">${thuCua(c.work_date)} ${ngay(c.work_date)} · ${c.opened_at ? 'từ ' + gio(c.opened_at) + ' ' : ''}đến ${gio(c.closed_at)}
+        · ${esc(c.who)}${c.by_name && c.by_name !== c.who ? ' (máy ' + esc(c.by_name) + ')' : ''}</p>
+      <div class="cols">
+        <div class="card ketso ${c.diff ? 'lech' : 'okc'}">
+          <h3>Két</h3>
+          ${this.ketDong(c)}
+          <div class="kd"><span>Đếm được</span><b class="num">${tien(c.counted_cash)}</b></div>
+          <div class="diffbox ${c.diff ? 'bad' : 'ok'}">${c.diff ? (c.diff > 0 ? 'Dư ' : 'Thiếu ') + tien(Math.abs(c.diff)) : 'Khớp từng đồng ✓'}</div>
+          ${c.kind === 'rut' ? `<div class="kd tong"><span>Rút mang về</span><b class="num">${tien(c.counted_cash - c.handover_cash)}</b></div>
+            <div class="kd"><span>Để lại làm tiền mặc định</span><b class="num">${tien(c.handover_cash)}</b></div>`
+            : `<div class="kd"><span>Để lại trong két</span><b class="num">${tien(c.handover_cash)}</b></div>`}
+          <div class="kd ck"><span>🏦 Chuyển khoản</span><b class="num">${tien(c.transfer)}</b></div>
+          <div class="kd"><span>Doanh thu ${c.tips ? '(chưa gồm tip ' + tienGon(c.tips) + ')' : ''}</span><b class="num">${tien(c.revenue)}</b></div>
+          ${c.note ? `<p style="margin:10px 0 0">📝 ${esc(c.note)}</p>` : ''}
+        </div>
+        <div>
+          <div class="card"><h3>Nhận ca</h3>
+            ${g.opens.length ? g.opens.map(o => `<div class="kd"><span><b>${esc(o.shift_name)} · ${esc(o.who)}</b> <span class="dim">${gio(o.at)} · phải có ${tien(o.cash_expected)}, đếm ${tien(o.cash_counted)}</span>
+              ${o.note ? `<div class="dim">📝 ${esc(o.note)}</div>` : ''}</span>
+              <span class="badge ${o.diff ? 'lechb' : 'okb'}">${o.diff ? (o.diff > 0 ? '+' : '−') + tienGon(Math.abs(o.diff)) : 'khớp'}</span></div>`).join('')
+              : '<div class="dim">Không có lần nhận ca nào — lệch giữa hai ca tính hết cho ca này.</div>'}
+          </div>
+          <div class="card"><h3>Ngoài hoá đơn (${g.moves.length})</h3>
+            ${g.moves.length ? g.moves.map(m => `<div class="kd"><span>${KIND[m.kind] ? '<b>' + KIND[m.kind] + '</b> · ' : ''}${esc(m.note)} <span class="dim">· ${esc(m.time)}${m.by ? ' · ' + esc(m.by) : ''}</span></span>
+              <b class="num" style="color:${m.amount < 0 ? 'var(--bad)' : 'var(--ok)'}">${m.amount > 0 ? '+' : '−'}${tien(Math.abs(m.amount))}</b></div>`).join('')
+              : '<div class="dim">Không có.</div>'}
+          </div>
+        </div>
+      </div>
+      <div class="card"><h3>Hoá đơn (${g.bills.filter(v => !v.void_at).length})</h3>
+        ${g.bills.length ? this.billList(g.bills) : '<div class="dim">Không có hoá đơn.</div>'}</div>
+    </div>`;
+  },
+
   /* Chốt ca — 4 khung theo thứ tự quầy làm cuối ngày:
        ① tiền trong tủ lúc mở ca
        ② thu trong ngày (tiền mặt vào tủ, chuyển khoản vào tài khoản)
@@ -1382,7 +1622,7 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
      Công thức y như file "Augustus - Chốt ca". */
   shift(d, con){
     const sh = d.shift, c = d.close, ui = App.shiftUi || {};
-    const sua = !c || ui.edit;
+    const sua = false;                         // kiểu chốt theo ngày cũ: giờ chỉ còn để xem lại
     const so = (v) => `<b class="num">${tien(v)}</b>`;
     const tipBills = con.filter(v => v.tip > 0);
     const tipTho = new Map();
@@ -1459,9 +1699,9 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
         <button class="btn pri" data-act="shiftClose" style="width:auto;padding:13px 28px">🔒 Chốt ca</button>
         ${c ? '<button class="link" data-act="shiftCancel">Thôi, giữ biên bản cũ</button>' : ''}</div>
     </div>` : `<div class="mod wide ${c.diff === 0 ? 'ok' : 'lech'}"><div class="mh"><i>4</i>Đã chốt ca 🔒
-        <span class="grow"></span>${API.isOwner() ? '<button class="btn sm" data-act="shiftEdit">Chốt lại</button>' : ''}</div>
+        <span class="grow"></span></div>
       <div class="dim" style="margin:-6px 0 10px">${new Date(c.closed_at * 1000).toLocaleString('vi-VN')}${c.by_name ? ' · ' + esc(c.by_name) : ''}</div>
-      ${sh.expected !== c.expected ? `<div class="diffbox bad" style="margin-bottom:10px">⚠ Sổ đã thay đổi SAU khi chốt (thêm / huỷ hoá đơn, tip, ngoài luồng):
+      ${false ? `<div class="diffbox bad" style="margin-bottom:10px">⚠ Sổ đã thay đổi SAU khi chốt (thêm / huỷ hoá đơn, tip, ngoài luồng):
         tủ giờ phải có <b>${tien(sh.expected)}</b>, lúc chốt là ${tien(c.expected)}. ${API.isOwner() ? 'Bấm "Chốt lại" để đếm lại.' : 'Báo chủ quán chốt lại.'}</div>` : ''}
       ${cong}
       <div class="grid3" style="margin-top:12px">
@@ -2149,6 +2389,8 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
         if (d.tasks_week && d.tasks_week.missed.length) a.push(['go:tasks', '', '✅', `Tuần này bỏ lỡ ${d.tasks_week.missed.length} việc: `
           + d.tasks_week.missed.slice(0, 4).map(m => esc(m.title) + ' ' + thuCua(m.due)).join(', ') + (d.tasks_week.missed.length > 4 ? '…' : ''), true]);
         else if (d.tasks_week && d.tasks_week.total) a.push(['go:tasks', '', '✅', `Việc tuần này: xong ${d.tasks_week.done}/${d.tasks_week.total}`]);
+        if (d.ket_lech && d.ket_lech.length) a.push(['tab', 'ket', '💵', 'Két hôm nay lệch: ' + d.ket_lech.map(x => (x.kind === 'rut' ? 'rút két' : esc(x.shift_name) + ' ' + esc(x.who))
+          + ' ' + (x.diff > 0 ? 'dư ' : 'thiếu ') + tienGon(Math.abs(x.diff))).join(', '), true]);
         if (d.bookings_today) a.push(['tab', 'sched', '📅', `Hôm nay có ${d.bookings_today} lịch hẹn${d.unconfirmed ? ` · <b style="color:var(--warn)">${d.unconfirmed} lịch khách tự đặt chưa xác nhận</b>` : ''}`]);
         return a.length ? `<div class="dashalerts">${a.map(([act, id, ic, txt, warn]) =>
           `<button class="note dashlink${warn ? ' warn' : ''}" data-act="${act}"${id ? ` data-id="${id}"` : ''}><span class="ic">${ic}</span><span class="grow">${txt}</span><span class="go">›</span></button>`).join('')}</div>` : '';
@@ -2610,7 +2852,7 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
       services_save: 'Sửa dịch vụ', tiers_save: 'Sửa hạng', program_save: 'Sửa chương trình',
       program_del: 'Xoá chương trình', program_off: 'Tắt chương trình', promo_toggle: 'Bật/tắt khuyến mãi', ticket_cancel: 'Huỷ phiếu khách', steps_save: 'Sửa quy trình phục vụ', program_toggle: 'Bật/tắt chương trình quà', import: 'Nhập KiotViet',
       user_save: 'Sửa tài khoản', change_password: 'Đổi mật khẩu', report_add: '📣 Báo sai', report_resolve: 'Xử lý báo sai',
-      shift_close: 'Chốt ca', cash_move: 'Tiền ngoài luồng', cash_move_del: 'Xoá tiền ngoài luồng', visit_barber: 'Đổi thợ',
+      shift_close: 'Chốt ca (theo ngày cũ)', drawer_open: 'Nhận ca', drawer_close: 'Chốt ca', drawer_rut: 'Rút két', cash_adjust: 'Chỉnh tiền đầu ca', cash_withdraw: 'Chủ rút tiền giữa ca', cash_move: 'Tiền ngoài luồng', cash_move_del: 'Xoá tiền ngoài luồng', visit_barber: 'Đổi thợ',
       task_save: 'Đặt việc', task_del: 'Xoá việc', task_done: '✅ Làm xong việc', task_undo: 'Bỏ đánh dấu việc',
       notice_save: '📢 Đăng thông báo', notice_del: 'Xoá thông báo'};
     return `<div class="wrap">
