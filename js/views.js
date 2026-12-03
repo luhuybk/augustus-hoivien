@@ -1506,7 +1506,8 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
       ${rut ? `<p class="dim" style="margin:-4px 0 12px">Đếm két, rút tiền mang về, để lại một khoản làm <b>tiền mặc định</b> — sáng mai người nhận ca đếm lại đúng khoản này.</p>` : ''}
 
       ${rut ? '' : `<div class="card"><h3>${mo ? 'Ai nhận ca?' : 'Ai chốt ca?'}</h3>
-        <div class="chips">${d.people.map(p => `<button class="chip${gc.who === p.name ? ' on' : ''}" data-act="gcWho" data-v="${esc(p.name)}">${esc(p.name)}</button>`).join('')}</div>
+        <div class="chips">${d.people.map(p => `<button class="chip${gc.who === p.name ? ' on' : ''}" data-act="gcWho" data-v="${esc(p.name)}">${p.in_shift ? '<span style="color:var(--ok)">●</span> ' : ''}${esc(p.name)}</button>`).join('')}</div>
+        ${d.people.some(p => p.in_shift) ? '<div class="dim" style="font-size:12.5px;margin-top:6px"><span style="color:var(--ok)">●</span> đang chấm công trong ca</div>' : ''}
         ${caDaNhan ? `<p class="dim" style="margin:10px 0 0">Chốt <b>${esc(k.received.shift_name)}</b> — ${esc(k.received.who)} nhận lúc ${new Date(k.received.at * 1000).toTimeString().slice(0, 5)}.</p>`
           : `<h3 style="margin-top:14px">Ca nào?</h3>
           <div class="chips">${d.shifts.map(c => `<button class="chip${gc.ca === c ? ' on' : ''}" data-act="gcCa" data-v="${esc(c)}">${esc(c)}</button>`).join('')}</div>`}
@@ -2164,7 +2165,7 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
     return `<div class="wrap">
       ${head(owner ? 'Thiết lập' : 'Khác')}
       <div class="card row"><div class="grow"><b>${esc(API.user ? API.user.name : '')}</b>
-        <div class="dim">${owner ? 'Chủ quán' : API.isBarber() ? 'Tài khoản thợ' : 'Tài khoản quầy'} · ${esc(App.shop || '')}</div></div></div>
+        <div class="dim">${owner ? 'Chủ quán' : API.isBarber() ? 'Tài khoản thợ' : API.isStaff() ? 'Nhân viên' : 'Tài khoản quầy'} · ${esc(App.shop || '')}</div></div></div>
       ${owner ? `<div class="list" style="margin-bottom:12px">
         ${muc('go:services', '✂︎', 'Dịch vụ & giá', 'Giá bán, tiền công thợ, hoa hồng sản phẩm')}
         ${muc('go:tiers', '🏅', 'Hạng thành viên', 'Ngưỡng lên hạng, % giảm, quyền lợi')}
@@ -2176,7 +2177,7 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
         ${muc('go:barbers', '💈', 'Thợ cắt', 'Danh sách thợ, lương cứng, khách quen')}
         ${muc('go:bookset', '📅', 'Đặt lịch', 'Giờ mở cửa, link cho khách tự đặt')}
         ${muc('go:backup', '💾', 'Sao lưu dữ liệu', 'Mỗi đêm tự sao lưu, gửi vào Gmail')}
-        ${muc('go:users', '👤', 'Tài khoản quầy & thợ', 'Tạo, đổi mật khẩu, tắt; tài khoản thợ xem hoá đơn của mình')}
+        ${muc('go:users', '👤', 'Tài khoản quầy, nhân viên & thợ', 'Tạo, đổi mật khẩu, tắt; nhân viên & thợ chấm công trên điện thoại')}
         ${muc('go:audit', '📜', 'Nhật ký', 'Ai đã ghi, huỷ, trao quà lúc nào')}
         ${muc('go:password', '🔑', 'Đổi mật khẩu chủ')}
       </div>` : ''}
@@ -2803,21 +2804,132 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
     </div>`;
   },
 
+  /* ---------------- chấm công ---------------- */
+
+  /* Giờ dạng 7g05 — đọc nhanh hơn 7,08 giờ. */
+  ccGio(h){ const m = Math.round((h || 0) * 60); return Math.floor(m / 60) + 'g' + String(m % 60).padStart(2, '0'); },
+
+  ccCo(flags){
+    const ten = {FAR_AWAY: 'xa tiệm', TOO_LONG: 'ca quá dài', EDITED: 'chủ đã sửa'};
+    return (flags || []).map(f => `<span class="badge ${f === 'EDITED' ? '' : 'bad'}">${ten[f] || esc(f)}</span>`).join(' ');
+  },
+
+  /* Ô mã đang chạy — chủ và máy quầy. */
+  ccMa(c){
+    if (!c) return '<div class="card ccma dim">Đang lấy mã…</div>';
+    return `<div class="card ccma"><div class="dim">Mã chấm công</div>
+      <div class="cccode num" id="ccCode">${esc(c.code.slice(0, 3))} ${esc(c.code.slice(3))}</div>
+      <div class="ccbar"><i id="ccBar" style="width:${Math.round(c.left / c.period * 100)}%"></i></div>
+      <div class="dim" style="font-size:13px">Nhân viên & thợ mở app trên điện thoại → ⏱ Chấm công → gõ mã này. Mã đổi 30 giây một lần.</div></div>`;
+  },
+
+  ccHomNay(rows, now){
+    if (!rows.length) return '<div class="card dim">Hôm nay chưa ai chấm công.</div>';
+    return `<div class="list">${rows.map(r => `<div class="item"><div class="grow"><b>${esc(r.name)}</b>
+        <div class="sub">${r.date !== App.today ? ngayNgan(r.date) + ' · ' : ''}vào ${r.in}${r.out ? ' · ra ' + r.out : ''} · ${this.ccGio(r.hours)} ${this.ccCo(r.flags)}</div></div>
+        ${r.out ? '<span class="badge">đã về</span>' : '<span class="badge okb">● đang làm</span>'}</div>`).join('')}</div>`;
+  },
+
+  /* Màn máy quầy: mã to + ai đang trong ca. */
+  ccQuay(c){
+    return `<div class="wrap" style="max-width:640px">
+      ${head('Chấm công')}
+      ${this.ccMa(c)}
+      <h3>Hôm nay</h3>
+      ${c ? this.ccHomNay(c.rows) : ''}
+    </div>`;
+  },
+
+  /* Điện thoại nhân viên / thợ. */
+  ccToi(st, mine, ui){
+    if (!st) return `<div class="wrap">${head('Chấm công')}<div class="card dim">Đang tải…</div></div>`;
+    const dang = st.in_shift, gioNay = dang ? (Date.now() / 1000 - st.since) / 3600 : 0;
+    return `<div class="wrap" style="max-width:560px">
+      ${head('Chấm công')}
+      <div class="card ccme ${dang ? 'on' : ''}">
+        <div class="ccst">${dang ? `🟢 Đang trong ca từ <b>${esc(st.since_time)}</b> · ${this.ccGio(gioNay)}` : '⚪ Chưa vào ca'}</div>
+        <form id="ccPunch" autocomplete="off">
+          <label class="flabel">Mã 6 số trên máy quầy</label>
+          <input class="bigsearch ccin" name="code" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" placeholder="••• •••" autocomplete="one-time-code">
+          <button class="btn pri" type="submit" style="width:100%;margin-top:10px;padding:14px;font-size:17px">${dang ? '⏹ Ra ca' : '▶︎ Vào ca'}</button>
+        </form>
+        <div class="dim" style="font-size:13px;margin-top:8px">Mã hiện ở máy tính quầy, mục ⏱ Chấm công. Giờ lấy theo máy chủ, không theo điện thoại.${st.shop_set ? ' Máy sẽ hỏi vị trí — cho phép để chủ thấy bạn chấm ở tiệm.' : ''}</div>
+      </div>
+      <div class="ccstat"><div><small>Tuần này</small><b class="num">${this.ccGio(st.week_hours)}</b></div>
+        <div><small>Tháng này</small><b class="num">${this.ccGio(st.month_hours)}</b></div>
+        ${mine ? `<div><small>Ngày công tháng</small><b class="num">${mine.days}</b></div>` : ''}</div>
+      <h3>Các ca tháng này</h3>
+      ${mine && mine.rows.length ? `<div class="list">${mine.rows.map(r => `<div class="item"><div class="grow">
+          <b>${thuCua(r.date)} ${ngayNgan(r.date)}</b> <span class="dim">${r.in} – ${r.out || '…'}</span> ${this.ccCo(r.flags)}
+          ${r.note ? `<div class="sub">${esc(r.note)}</div>` : ''}</div><b class="num">${this.ccGio(r.hours)}</b></div>`).join('')}</div>`
+        : '<div class="card dim">Chưa có ca nào.</div>'}
+    </div>`;
+  },
+
+  /* Chủ: mã, hôm nay, bảng công tháng, sửa ca, vị trí tiệm. */
+  ccChu(d, c, ui){
+    const m = d.month, [y, mo] = m.split('-').map(Number);
+    const homNay = d.rows.filter(r => r.date === d.today || !r.out);
+    const ai = ui.who ? d.people.find(p => p.user_id === ui.who) : null;
+    const caCua = ai ? d.rows.filter(r => r.user_id === ai.user_id && r.date.slice(0, 7) === m).reverse() : [];
+    const vai = r => ({barber: 'thợ', staff: 'nhân viên', owner: 'chủ'})[r] || r;
+    const form = (r) => `<form class="ccEdit card" data-id="${r ? r.id : 0}" autocomplete="off">
+        ${r ? '' : `<label class="flabel">Người</label><select class="inp" name="user_id">${d.people.filter(p => p.active).map(p => `<option value="${p.user_id}"${ai && ai.user_id === p.user_id ? ' selected' : ''}>${esc(p.name)} (${vai(p.role)})</option>`).join('')}</select>`}
+        <div class="grid3"><div><label class="flabel">Ngày</label><input class="inp" type="date" name="date" value="${r ? r.date : d.today}"></div>
+          <div><label class="flabel">Vào</label><input class="inp" name="in" value="${r ? r.in : ''}" placeholder="08:30" inputmode="numeric"></div>
+          <div><label class="flabel">Ra <span class="dim">(trống = đang làm)</span></label><input class="inp" name="out" value="${r && r.out ? r.out : ''}" placeholder="17:30" inputmode="numeric"></div></div>
+        <label class="flabel">Ghi chú</label><input class="inp" name="note" value="${r ? esc(r.note) : ''}" placeholder="vd. quên chấm ra" maxlength="200">
+        <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn pri" type="submit" style="flex:1 1 100%">Lưu</button>
+          <button type="button" class="btn" data-act="ccEditOff" style="flex:1">Thôi</button>
+          ${r ? `<button type="button" class="btn" data-act="ccDel" data-id="${r.id}" style="flex:1">Xoá ca</button>` : ''}</div></form>`;
+    return `<div class="wrap" style="max-width:820px">
+      ${head('Chấm công', false, `<button class="chip" data-act="ccShowCode">${ui.code ? 'Ẩn mã' : '🔢 Hiện mã'}</button>`)}
+      ${ui.code ? this.ccMa(c) : ''}
+      <h3>Hôm nay</h3>
+      ${this.ccHomNay(homNay)}
+
+      <div class="row" style="margin:18px 0 8px;gap:8px"><h3 class="grow" style="margin:0">Bảng công tháng ${mo}/${y}</h3>
+        <button class="chip" data-act="ccMonth" data-d="-1">‹</button><button class="chip" data-act="ccMonth" data-d="1">›</button></div>
+      ${d.people.length ? `<div class="list">${d.people.map(p => `<button class="item${ai && ai.user_id === p.user_id ? ' on' : ''}" data-act="ccWho" data-id="${p.user_id}">
+          <div class="grow"><b>${esc(p.name)}</b> <span class="dim">· ${vai(p.role)}${p.active ? '' : ' · đã tắt'}</span>
+            ${p.open ? ' <span class="badge okb">● đang làm</span>' : ''}${p.flags ? ` <span class="badge bad">${p.flags} ca cần xem</span>` : ''}</div>
+          <div style="text-align:right"><b class="num">${this.ccGio(p.hours)}</b><div class="sub">${p.days} ngày công</div></div></button>`).join('')}</div>`
+        : `<div class="card dim">Chưa có ai chấm công. Tạo tài khoản <b>Nhân viên</b> (lễ tân) hoặc <b>Thợ</b> ở Thiết lập → Tài khoản — mỗi người đăng nhập trên điện thoại của mình để chấm công.</div>`}
+
+      ${ai ? `<h3 style="margin-top:16px">${esc(ai.name)} — các ca tháng ${mo}/${y}</h3>
+        ${caCua.length ? `<div class="list">${caCua.map(r => ui.edit === r.id ? form(r) : `<div class="item"><div class="grow">
+            <b>${thuCua(r.date)} ${ngayNgan(r.date)}</b> <span class="dim">${r.in} – ${r.out || '…'}</span> ${this.ccCo(r.flags)}
+            <div class="sub">${r.in_dist_m != null ? 'vào cách tiệm ' + r.in_dist_m + 'm' : 'vào: không có vị trí'}${r.out ? (r.out_dist_m != null ? ' · ra cách ' + r.out_dist_m + 'm' : '') : ''}${r.note ? ' · ' + esc(r.note) : ''}</div></div>
+            <b class="num">${this.ccGio(r.hours)}</b><button class="chip" data-act="ccEdit" data-id="${r.id}">Sửa</button></div>`).join('')}</div>`
+          : '<div class="card dim">Tháng này chưa có ca nào.</div>'}` : ''}
+      ${ui.edit === 0 ? form(null) : `<button class="btn" data-act="ccEdit" data-id="0" style="margin-top:10px">+ Thêm ca (quên chấm)</button>`}
+
+      <h3 style="margin-top:22px">Vị trí tiệm</h3>
+      <div class="card"><p class="dim" style="margin-top:0">Lúc chấm công, điện thoại gửi kèm vị trí. Cách tiệm xa hơn bán kính thì ca đó gắn cờ <b>xa tiệm</b> để bạn xem lại — không chặn (GPS trong nhà hay lệch). Việc phải có mặt ở tiệm do mã 6 số ở quầy lo.</p>
+        <div>${d.shop.lat ? `📍 Đã đặt · bán kính <b>${d.shop.radius}m</b>` : '<span style="color:var(--warn)">Chưa đặt vị trí tiệm</span>'}</div>
+        <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap"><label class="dim">Bán kính <input class="inp" id="ccR" value="${d.shop.radius}" inputmode="numeric" style="width:80px;display:inline-block"> m</label>
+          <button class="btn" data-act="ccPlace">📍 Đặt = chỗ tôi đang đứng</button>
+          ${d.shop.lat ? '<button class="btn" data-act="ccPlaceClear">Bỏ</button>' : ''}</div></div>
+    </div>`;
+  },
+
   /* ---------------- tài khoản ---------------- */
 
   users(rows, barbers){
     const chonTho = (u) => `<select name="barber_id"><option value="0">— chọn thợ —</option>
       ${(barbers || []).map(b => `<option value="${b.id}"${u.barber_id === b.id ? ' selected' : ''}>${esc(b.name)}${b.active ? '' : ' (nghỉ)'}</option>`).join('')}</select>`;
-    const chonVai = (u) => `<select name="role"><option value="counter"${u.role === 'barber' ? '' : ' selected'}>Quầy — tính tiền</option>
-      <option value="barber"${u.role === 'barber' ? ' selected' : ''}>Thợ — xem hoá đơn của mình</option></select>`;
+    const chonVai = (u) => `<select name="role"><option value="counter"${u.role === 'counter' || !u.role ? ' selected' : ''}>Quầy chung — máy tính tiền</option>
+      <option value="staff"${u.role === 'staff' ? ' selected' : ''}>Nhân viên — chấm công</option>
+      <option value="barber"${u.role === 'barber' ? ' selected' : ''}>Thợ — hoá đơn của mình, chấm công</option></select>`;
     return `<div class="wrap">
       ${head('Tài khoản', true)}
       <p class="note"><b>Quầy</b>: tính tiền, tra khách, trao quà, xem báo cáo hôm nay, chốt ca. Không huỷ, không sửa được hoá đơn —
         nhầm thì bấm 📣 Báo sai, chủ quán sửa. Không xem được số điện thoại đầy đủ, giá vốn, lương.<br>
-        <b>Thợ</b>: chỉ xem hoá đơn ghi tên mình theo tháng (đếm từng món), báo sai / báo thiếu hoá đơn. Không tính tiền, không tra khách.</p>
+        <b>Nhân viên</b> (lễ tân…): tài khoản riêng của từng người, mở trên điện thoại của họ để <b>chấm công vào / ra ca</b> bằng mã 6 số ở máy quầy. Tên tài khoản là tên hiện ở "Ai nhận ca" trong Két.<br>
+        <b>Thợ</b>: chỉ xem hoá đơn ghi tên mình theo tháng (đếm từng món), báo sai / báo thiếu hoá đơn, chấm công. Không tính tiền, không tra khách, không đứng quầy.</p>
       ${rows.map(u => `<form class="erow" data-user="${u.id}">
         <div class="row"><b class="grow">${esc(u.name)}</b>
-          <span class="badge">${u.role === 'owner' ? 'chủ' : u.role === 'barber' ? 'thợ' : 'quầy'}</span>
+          <span class="badge">${{owner: 'chủ', barber: 'thợ', staff: 'nhân viên'}[u.role] || 'quầy'}</span>
           ${u.active ? '' : '<span class="badge bad">đã tắt</span>'}</div>
         <div class="dim">${u.last_seen ? 'Dùng gần nhất ' + new Date(u.last_seen * 1000).toLocaleString('vi-VN') : 'Chưa đăng nhập'}</div>
         <div class="grid2">
@@ -2854,7 +2966,8 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
       user_save: 'Sửa tài khoản', change_password: 'Đổi mật khẩu', report_add: '📣 Báo sai', report_resolve: 'Xử lý báo sai',
       shift_close: 'Chốt ca (theo ngày cũ)', drawer_open: 'Nhận ca', drawer_close: 'Chốt ca', drawer_rut: 'Rút két', cash_adjust: 'Chỉnh tiền đầu ca', cash_withdraw: 'Chủ rút tiền giữa ca', cash_move: 'Tiền ngoài luồng', cash_move_del: 'Xoá tiền ngoài luồng', visit_barber: 'Đổi thợ',
       task_save: 'Đặt việc', task_del: 'Xoá việc', task_done: '✅ Làm xong việc', task_undo: 'Bỏ đánh dấu việc',
-      notice_save: '📢 Đăng thông báo', notice_del: 'Xoá thông báo'};
+      notice_save: '📢 Đăng thông báo', notice_del: 'Xoá thông báo',
+      clock_in: '⏱ Vào ca', clock_out: '⏱ Ra ca', cc_edit: 'Sửa giờ công', cc_del: 'Xoá ca chấm công', cc_place: 'Đặt vị trí tiệm'};
     return `<div class="wrap">
       ${head('Nhật ký', true)}
       <div class="list">${rows.map(r => `<div class="item"><div class="grow">

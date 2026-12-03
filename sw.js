@@ -6,8 +6,8 @@
    - api/: KHÔNG bao giờ đi qua đây — dữ liệu luôn lấy thẳng từ máy chủ;
      hoá đơn lúc mất mạng do app.js tự giữ (hàng chờ gửi).
    build.js điền mã bản và danh sách tệp lúc dựng. */
-const CACHE = 'hoivien-62f52086';
-const ASSETS = ["css/style.css?v=62f52086","js/api.js?v=62f52086","js/kiotviet.js?v=62f52086","js/views.js?v=62f52086","js/app.js?v=62f52086","icon.svg","manifest.webmanifest"];
+const CACHE = 'hoivien-e93cde4a';
+const ASSETS = ["css/style.css?v=e93cde4a","js/api.js?v=e93cde4a","js/kiotviet.js?v=e93cde4a","js/views.js?v=e93cde4a","js/app.js?v=e93cde4a","icon.svg","manifest.webmanifest"];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(['./'].concat(ASSETS))).then(() => self.skipWaiting()));

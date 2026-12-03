@@ -109,7 +109,7 @@ const App = {
     this.go(this.homeTab());
   },
 
-  homeTab(){ return API.isOwner() ? 'dash' : API.isBarber() ? 'bsched' : 'pos'; },
+  homeTab(){ return API.isOwner() ? 'dash' : API.isBarber() ? 'bsched' : API.isStaff() ? 'cc' : 'pos'; },
 
   applyMe(r){
     this.kinds = r.kinds; this.shop = r.shop; this.today = r.today; this.undoMinutes = r.undo_minutes;
@@ -120,17 +120,18 @@ const App = {
   /* ---------------- điều hướng ---------------- */
 
   tabs(){
-    if (API.isBarber()) return [['bsched', '📅', 'Lịch hẹn'], ['mine', '🧾', 'Hoá đơn'], ['board', '📢', 'Bảng tin'], ['more', '☰', 'Khác']];
+    if (API.isBarber()) return [['bsched', '📅', 'Lịch hẹn'], ['cc', '⏱', 'Chấm công'], ['mine', '🧾', 'Hoá đơn'], ['board', '📢', 'Bảng tin'], ['more', '☰', 'Khác']];
+    if (API.isStaff()) return [['cc', '⏱', 'Chấm công'], ['more', '☰', 'Khác']];
     return API.isOwner()
-      ? [['pos', '💳', 'Bán hàng'], ['sched', '📅', 'Lịch hẹn'], ['customers', '👥', 'Khách'], ['day', '📋', 'Sổ ngày'], ['ket', '💵', 'Két'], ['bills', '🧾', 'Hoá đơn'],
+      ? [['pos', '💳', 'Bán hàng'], ['sched', '📅', 'Lịch hẹn'], ['customers', '👥', 'Khách'], ['day', '📋', 'Sổ ngày'], ['ket', '💵', 'Két'], ['cc', '⏱', 'Chấm công'], ['bills', '🧾', 'Hoá đơn'],
          ['board', '📢', 'Bảng tin'], ['dash', '📊', 'Tổng quan'], ['payroll', '💰', 'Lương'], ['more', '⚙︎', 'Thiết lập']]
-      : [['pos', '💳', 'Bán hàng'], ['ket', '💵', 'Két'], ['sched', '📅', 'Lịch hẹn'], ['board', '📢', 'Bảng tin'], ['lookup', '🔎', 'Tra khách'], ['day', '📋', 'Báo cáo'], ['more', '☰', 'Khác']];
+      : [['pos', '💳', 'Bán hàng'], ['ket', '💵', 'Két'], ['cc', '⏱', 'Chấm công'], ['sched', '📅', 'Lịch hẹn'], ['board', '📢', 'Bảng tin'], ['lookup', '🔎', 'Tra khách'], ['day', '📋', 'Báo cáo'], ['more', '☰', 'Khác']];
   },
 
   /* Tên quán và gợi ý phím tắt chỉ hiện khi thanh tab thành thanh bên
      trái trên máy tính (CSS ẩn đi trên điện thoại). Tab Bảng tin có chấm:
      đỏ = thông báo chưa đọc, vàng = việc của mình hôm nay còn lại. */
-  tabNgan: {pos: 'Bán', sched: 'Lịch', customers: 'Khách', day: 'Sổ', ket: 'Két', bills: 'HĐ', board: 'Tin', dash: 'Tổng', payroll: 'Lương', more: 'Cài'},
+  tabNgan: {pos: 'Bán', sched: 'Lịch', customers: 'Khách', day: 'Sổ', ket: 'Két', cc: 'Công', bills: 'HĐ', board: 'Tin', dash: 'Tổng', payroll: 'Lương', more: 'Cài'},
 
   drawTabs(){
     const tabs = $('#tabs');
@@ -147,7 +148,7 @@ const App = {
   },
 
   async badgeRefresh(force){
-    if (!API.token) return;
+    if (!API.token || API.isStaff()) return;
     if (!force && Date.now() - (this._bAt || 0) < 60000) return;
     this._bAt = Date.now();
     let r;
@@ -335,12 +336,13 @@ const App = {
         this.gcLive();
         break;
       case 'ketDone': view.innerHTML = Views.ketDone(this.gcRes); break;
+      case 'cc': await this.ccLoad(); break;
       case 'ketBb':
         view.innerHTML = Views.ketBb(await API.call('drawer_get', {id: s.id}));
         break;
       case 'more': {
         let ts = null;
-        if (!API.isOwner() && !API.isBarber()) try{ ts = (await API.call('tiers')).rows; }catch(e){}
+        if (!API.isOwner() && !API.isPersonal()) try{ ts = (await API.call('tiers')).rows; }catch(e){}
         view.innerHTML = Views.more(ts);
         break;
       }
@@ -435,12 +437,84 @@ const App = {
     window.scrollTo(0, y);
   },
 
+  /* ----- chấm công ----- */
+  ccUi: {month: '', who: null, edit: null, code: false},
+
+  async ccLoad(){
+    const ui = this.ccUi, view = $('#view');
+    if (!ui.month) ui.month = (this.today || new Date().toISOString().slice(0, 10)).slice(0, 7);
+    if (API.isPersonal()){
+      const [st, mine] = await Promise.all([API.call('cc_status'), API.call('cc_mine')]);
+      this.data.ccSt = st; this.data.ccMine = mine;
+    } else if (API.isOwner()){
+      this.data.cc = await API.call('cc_sheet', {month: ui.month});
+      if (ui.code) await this.ccMaLay();
+    } else await this.ccMaLay();
+    this.ccVe();
+    this.ccDongHo();
+  },
+
+  ccVe(){
+    const y = window.scrollY, view = $('#view');
+    if (API.isPersonal()) view.innerHTML = Views.ccToi(this.data.ccSt, this.data.ccMine, this.ccUi);
+    else if (API.isOwner()) view.innerHTML = Views.ccChu(this.data.cc, this.ccCode, this.ccUi);
+    else view.innerHTML = Views.ccQuay(this.ccCode);
+    window.scrollTo(0, y);
+  },
+
+  async ccMaLay(){
+    const r = await API.call('cc_code');
+    this.ccCode = {code: r.code, period: r.period, until: Date.now() + r.expires_in * 1000, left: r.expires_in, rows: r.rows};
+  },
+
+  /* Mỗi giây: thanh đếm ngược; hết hạn thì lấy mã mới (và danh sách hôm nay). */
+  ccDongHo(){
+    if (this._ccT) return;
+    this._ccT = setInterval(async () => {
+      const dangXem = this.cur.name === 'cc' && API.token && !API.isPersonal() && (!API.isOwner() || this.ccUi.code);
+      if (!dangXem){ if (this.cur.name !== 'cc'){ clearInterval(this._ccT); this._ccT = null; } return; }
+      const c = this.ccCode; if (!c || this._ccBusy) return;
+      const left = Math.max(0, Math.round((c.until - Date.now()) / 1000));
+      const bar = $('#ccBar'); if (bar) bar.style.width = Math.round(left / c.period * 100) + '%';
+      if (left > 0 || document.hidden) return;
+      this._ccBusy = true;
+      try{
+        await this.ccMaLay();
+        if (API.isOwner()){ const el = $('#ccCode'); if (el) el.textContent = this.ccCode.code.slice(0, 3) + ' ' + this.ccCode.code.slice(3); }
+        else this.ccVe();
+      }catch(e){}finally{ this._ccBusy = false; }
+    }, 1000);
+  },
+
+  /* Vị trí điện thoại; không cho / không lấy được thì null (không chặn). */
+  viTri(ms){
+    if (!navigator.geolocation) return Promise.resolve(null);
+    return new Promise(ok => {
+      const t = setTimeout(() => ok(null), ms + 500);
+      navigator.geolocation.getCurrentPosition(p => { clearTimeout(t); ok({lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy}); },
+        () => { clearTimeout(t); ok(null); }, {enableHighAccuracy: true, timeout: ms, maximumAge: 30000});
+    });
+  },
+
+  async ccPunch(code){
+    const ma = String(code || '').replace(/\D/g, '');
+    if (ma.length !== 6) return toast('Gõ đủ 6 số trên máy quầy', 'bad');
+    const st = this.data.ccSt, ra = st && st.in_shift;
+    const p = st && st.shop_set ? await this.viTri(6000) : null;
+    const r = await API.call(ra ? 'clock_out' : 'clock_in', {code: ma, ...(p ? {lat: p.lat, lng: p.lng} : {})});
+    toast((ra ? 'Đã ra ca lúc ' + r.time + ' · ' + Views.ccGio(r.hours) : 'Đã vào ca lúc ' + r.time) + (r.far ? ' — bạn đang cách tiệm ' + r.dist + 'm, chủ sẽ thấy' : ''), r.far ? 'bad' : 'ok');
+    return this.render();
+  },
+
   /* ----- két & giao ca ----- */
   gcMacDinh(){
     const d = this.data.ket, k = d.drawer, gc = this.gc;
     const coTen = n => d.people.some(p => p.name === n);
     if (gc.mode === 'close' && k.received){ gc.ca = k.received.shift_name; if (!gc.who && coTen(k.received.who)) gc.who = k.received.who; }
     if (!gc.ca) gc.ca = d.shift_now;
+    /* Đúng một người đang chấm công trong ca → chọn sẵn người đó. */
+    const dangLam = d.people.filter(p => p.in_shift && p.ghi !== 'chủ');
+    if (!gc.who && gc.mode === 'open' && dangLam.length === 1) gc.who = dangLam[0].name;
     if (!gc.who && coTen(d.me) && API.isOwner()) gc.who = d.me;
   },
 
@@ -617,7 +691,7 @@ const App = {
 
   async tixSync(){
     if (this._tixBusy){ this._tixAgain = true; return; }
-    if (!API.token || API.isBarber()) return;
+    if (!API.token || API.isPersonal()) return;
     this._tixBusy = true;
     try{
       for (const t of this.tix.slice()){
@@ -656,7 +730,7 @@ const App = {
 
   /* Lấy phiếu đang mở trên máy chủ, ghép với phiếu trên máy này. */
   async tixPull(quiet){
-    if (!API.token || API.isBarber()) return;
+    if (!API.token || API.isPersonal()) return;
     let r;
     /* Lỗi thì thôi — bán hàng vẫn chạy với phiếu đang có trên máy. */
     try{ r = await API.call('tickets'); }catch(e){ return; }
@@ -1569,6 +1643,34 @@ const App = {
           return;
         }
 
+        /* ----- chấm công ----- */
+        case 'ccShowCode': this.ccUi.code = !this.ccUi.code; return this.render();
+        case 'ccMonth': {
+          const [y, m] = this.ccUi.month.split('-').map(Number), x = new Date(y, m - 1 + Number(el.dataset.d), 1);
+          this.ccUi.month = x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0');
+          this.ccUi.edit = null;
+          return this.render();
+        }
+        case 'ccWho': { const id = Number(el.dataset.id); this.ccUi.who = this.ccUi.who === id ? null : id; this.ccUi.edit = null; return this.ccVe(); }
+        case 'ccEdit': this.ccUi.edit = Number(el.dataset.id); return this.ccVe();
+        case 'ccEditOff': this.ccUi.edit = null; return this.ccVe();
+        case 'ccDel':
+          if (!this.hoiLai(el, 'Xoá hẳn ca này?')) return;
+          await API.call('cc_del', {id: Number(el.dataset.id)});
+          this.ccUi.edit = null; toast('Đã xoá ca', 'ok');
+          return this.render();
+        case 'ccPlace': {
+          const p = await this.viTri(10000);
+          if (!p) return toast('Chưa lấy được vị trí — bật Định vị cho trình duyệt rồi thử lại', 'bad');
+          await API.call('cc_place', {lat: p.lat, lng: p.lng, radius: Number(($('#ccR') || {}).value) || 150});
+          toast('Đã đặt vị trí tiệm' + (p.acc ? ' (sai số ~' + Math.round(p.acc) + 'm)' : ''), 'ok');
+          return this.render();
+        }
+        case 'ccPlaceClear':
+          if (!this.hoiLai(el, 'Bỏ vị trí?')) return;
+          await API.call('cc_place', {clear: 1});
+          return this.render();
+
         /* ----- chốt ca ----- */
         case 'ketMo':
           this.gc = {mode: el.dataset.m, who: '', ca: '', to: {}, dem: '', de: null, note: '', fresh: true};
@@ -2306,6 +2408,13 @@ const App = {
       if (f.classList.contains('resForm')){
         await API.call('report_resolve', {id: Number(f.dataset.id), reply: v.reply});
         toast('Đã đánh dấu xử lý xong', 'ok');
+        return this.render();
+      }
+      if (f.id === 'ccPunch') return await this.ccPunch(v.code);
+      if (f.classList.contains('ccEdit')){
+        await API.call('cc_save', {id: Number(f.dataset.id), user_id: Number(v.user_id || 0), date: v.date, in: v.in, out: v.out, note: v.note});
+        this.ccUi.edit = null;
+        toast('Đã lưu ca', 'ok');
         return this.render();
       }
       if (f.id === 'ketMvForm'){
