@@ -66,7 +66,7 @@ put('sw.js', read('sw.js').replace('__VERSION__', VERSION)
     .map(f => /\.(css|js)$/.test(f) ? f + '?v=' + VERSION : f))));
 
 /* Phần máy chủ: mọi thứ trừ config.php và dữ liệu. */
-for (const f of ['index.php', 'lib.php', 'schema.sql', 'backup.php', '.htaccess']) copy('api/' + f);
+for (const f of ['index.php', 'lib.php', 'schema.sql', 'backup.php', 'xuat.php', '.htaccess']) copy('api/' + f);
 
 copy('api/config.example.php');
 
