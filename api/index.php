@@ -2118,20 +2118,51 @@ case 'payroll': {
 case 'payroll_adjust_add': {
   $u = mhRequireOwner();
   $m = (string)inp('month', ''); $bid = (int)inp('barber_id', 0);
-  $label = trim((string)inp('label', ''));
-  $qty = max(1, min(10000, (int)inp('qty', 1)));
-  $rate = abs((int)inp('rate', 0));
-  $amt = (inp('sign', 1) < 0 ? -1 : 1) * $qty * $rate;
   if (!preg_match('/^\d{4}-\d{2}$/', $m)) out(['ok' => false, 'error' => 'Tháng không đúng.'], 400);
   if (!in_array($bid, array_column(mhBarbers(), 'id'), true)) out(['ok' => false, 'error' => 'Không có thợ này.'], 400);
-  if ($label === '') out(['ok' => false, 'error' => 'Ghi nội dung (thưởng, ứng lương…).'], 400);
-  if ($amt === 0) out(['ok' => false, 'error' => 'Nhập số tiền.'], 400);
-  $st = db()->prepare('SELECT 1 FROM payroll_closed WHERE month = ?'); $st->execute([$m]);
-  if ($st->fetchColumn()) out(['ok' => false, 'error' => 'Tháng này đã chốt lương — mở lại rồi mới sửa.'], 409);
-  db()->prepare('INSERT INTO payroll_adjust (month, barber_id, label, amount, qty, rate, recurring, created_at, created_by) VALUES (?,?,?,?,?,?,?,?,?)')
-      ->execute([$m, $bid, mb_substr($label, 0, 120), $amt, $qty, $rate, inp('recurring') ? 1 : 0, time(), $u['id']]);
-  mhAudit($u['id'], 'payroll_adjust', "$m thợ #$bid · $label · $amt");
+  $x = mhPayAdjInput();
+  mhPayClosedOr409($m);
+  /* Khoản mới xuống cuối mục. */
+  $st = db()->prepare('SELECT COALESCE(MAX(sort), 0) FROM payroll_adjust WHERE month = ? AND barber_id = ?');
+  $st->execute([$m, $bid]);
+  db()->prepare('INSERT INTO payroll_adjust (month, barber_id, label, amount, qty, rate, recurring, note, sort, created_at, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+      ->execute([$m, $bid, $x['label'], $x['amount'], $x['qty'], $x['rate'], $x['recurring'], $x['note'], (int)$st->fetchColumn() + 1, time(), $u['id']]);
+  mhAudit($u['id'], 'payroll_adjust', "$m thợ #$bid · {$x['label']} · {$x['amount']}");
   out(['ok' => true, 'closed' => null] + mhPayroll($m));
+}
+
+/* Sửa một khoản: nội dung, số lượng, đơn giá, cộng/trừ, hằng tháng/1 lần, ghi chú. */
+case 'payroll_adjust_save': {
+  $u = mhRequireOwner();
+  $st = db()->prepare('SELECT * FROM payroll_adjust WHERE id = ?'); $st->execute([(int)inp('id', 0)]);
+  $a = $st->fetch();
+  if (!$a) out(['ok' => false, 'error' => 'Không tìm thấy.'], 404);
+  mhPayClosedOr409($a['month']);
+  $x = mhPayAdjInput();
+  db()->prepare('UPDATE payroll_adjust SET label = ?, amount = ?, qty = ?, rate = ?, recurring = ?, note = ? WHERE id = ?')
+      ->execute([$x['label'], $x['amount'], $x['qty'], $x['rate'], $x['recurring'], $x['note'], (int)$a['id']]);
+  mhAudit($u['id'], 'payroll_adjust_edit', $a['month'] . " thợ #{$a['barber_id']} · {$a['label']} {$a['amount']} → {$x['label']} {$x['amount']}");
+  out(['ok' => true, 'closed' => null] + mhPayroll($a['month']));
+}
+
+/* Đổi thứ tự: đổi chỗ với khoản liền trên / dưới trong cùng mục (IV cộng, V trừ). */
+case 'payroll_adjust_move': {
+  mhRequireOwner();
+  $st = db()->prepare('SELECT * FROM payroll_adjust WHERE id = ?'); $st->execute([(int)inp('id', 0)]);
+  $a = $st->fetch();
+  if (!$a) out(['ok' => false, 'error' => 'Không tìm thấy.'], 404);
+  mhPayClosedOr409($a['month']);
+  $st = db()->prepare('SELECT id FROM payroll_adjust WHERE month = ? AND barber_id = ? AND amount ' . ((int)$a['amount'] > 0 ? '> 0' : '< 0') . ' ORDER BY sort, id');
+  $st->execute([$a['month'], $a['barber_id']]);
+  $ids = array_map('intval', $st->fetchAll(PDO::FETCH_COLUMN));
+  $i = array_search((int)$a['id'], $ids, true);
+  $j = $i + ((int)inp('dir', 1) < 0 ? -1 : 1);
+  if ($i !== false && $j >= 0 && $j < count($ids)) {
+    [$ids[$i], $ids[$j]] = [$ids[$j], $ids[$i]];
+    $up = db()->prepare('UPDATE payroll_adjust SET sort = ? WHERE id = ?');
+    foreach ($ids as $k => $id) $up->execute([$k + 1, $id]);
+  }
+  out(['ok' => true, 'closed' => null] + mhPayroll($a['month']));
 }
 
 case 'payroll_adjust_del': {
@@ -2139,8 +2170,7 @@ case 'payroll_adjust_del': {
   $st = db()->prepare('SELECT * FROM payroll_adjust WHERE id = ?'); $st->execute([(int)inp('id', 0)]);
   $a = $st->fetch();
   if (!$a) out(['ok' => false, 'error' => 'Không tìm thấy.'], 404);
-  $st = db()->prepare('SELECT 1 FROM payroll_closed WHERE month = ?'); $st->execute([$a['month']]);
-  if ($st->fetchColumn()) out(['ok' => false, 'error' => 'Tháng này đã chốt lương — mở lại rồi mới sửa.'], 409);
+  mhPayClosedOr409($a['month']);
   db()->prepare('DELETE FROM payroll_adjust WHERE id = ?')->execute([(int)$a['id']]);
   mhAudit($u['id'], 'payroll_adjust_del', $a['month'] . ' · ' . $a['label'] . ' · ' . $a['amount']);
   out(['ok' => true, 'closed' => null] + mhPayroll($a['month']));
@@ -2158,15 +2188,17 @@ case 'payroll_adjust_copy': {
   $st->execute([$bid, $m]);
   $tu = $st->fetchColumn();
   if (!$tu) out(['ok' => false, 'error' => 'Chưa có khoản nào đánh dấu "hằng tháng" ở các tháng trước.'], 404);
-  $st = db()->prepare('SELECT * FROM payroll_adjust WHERE barber_id = ? AND recurring = 1 AND month = ?');
+  $st = db()->prepare('SELECT * FROM payroll_adjust WHERE barber_id = ? AND recurring = 1 AND month = ? ORDER BY sort, id');
   $st->execute([$bid, $tu]);
+  $mx = db()->prepare('SELECT COALESCE(MAX(sort), 0) FROM payroll_adjust WHERE month = ? AND barber_id = ?');
+  $mx->execute([$m, $bid]); $thu = (int)$mx->fetchColumn();
   $co = db()->prepare('SELECT 1 FROM payroll_adjust WHERE barber_id = ? AND month = ? AND label = ?');
-  $ins = db()->prepare('INSERT INTO payroll_adjust (month, barber_id, label, amount, qty, rate, recurring, created_at, created_by) VALUES (?,?,?,?,?,?,1,?,?)');
+  $ins = db()->prepare('INSERT INTO payroll_adjust (month, barber_id, label, amount, qty, rate, recurring, note, sort, created_at, created_by) VALUES (?,?,?,?,?,?,1,?,?,?,?)');
   $n = 0;
   foreach ($st->fetchAll() as $a) {
     $co->execute([$bid, $m, $a['label']]);
     if ($co->fetchColumn()) continue;           // đã có rồi thì thôi, bấm hai lần không nhân đôi
-    $ins->execute([$m, $bid, $a['label'], $a['amount'], $a['qty'], $a['rate'], time(), $u['id']]);
+    $ins->execute([$m, $bid, $a['label'], $a['amount'], $a['qty'], $a['rate'], $a['note'], ++$thu, time(), $u['id']]);
     $n++;
   }
   mhAudit($u['id'], 'payroll_adjust', "$m thợ #$bid · chép $n khoản hằng tháng từ $tu");

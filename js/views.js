@@ -1767,40 +1767,65 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
     return {base: t.base, wage: t.wage, comm: t.comm, plus, minus};
   },
 
-  /* Bảng lương một thợ — dựng như trang Excel: mục I–V, mỗi mục có dòng cộng. */
+  /* Ô nhập của một khoản cộng / trừ — dùng chung cho Thêm và Sửa. */
+  payAdjFields(a){
+    a = a || {amount: 1, qty: 1, recurring: 0};
+    const tru = a.amount < 0;
+    return `<select class="inp" name="sign"><option value="1"${tru ? '' : ' selected'}>IV · Cộng (phụ cấp, thưởng, bonus)</option><option value="-1"${tru ? ' selected' : ''}>V · Trừ (nợ, ứng, bảo hiểm)</option></select>
+      <input class="inp" name="label" placeholder="Nội dung — vd. Tiền xăng, Clip, Ứng lương" value="${esc(a.label || '')}" maxlength="120" required>
+      <div class="grid2" style="gap:8px"><label class="flabel">Số lượng<input class="inp" name="qty" inputmode="numeric" value="${a.qty || 1}"></label>
+        <label class="flabel">Đơn giá / số tiền<input class="inp" name="rate" data-money inputmode="numeric" placeholder="vd. 500.000" value="${a.rate || a.amount ? soTien(a.rate || Math.abs(a.amount)) : ''}" required></label></div>
+      <select class="inp" name="recurring"><option value="0"${a.recurring ? '' : ' selected'}>Một lần — chỉ tháng này</option><option value="1"${a.recurring ? ' selected' : ''}>Hằng tháng — tháng sau chép lại được</option></select>
+      <input class="inp" name="note" placeholder="Ghi chú (không bắt buộc) — vd. ứng ngày 05/12, trả dần 3 tháng" value="${esc(a.note || '')}" maxlength="300">`;
+  },
+
+  /* Bảng lương một thợ — dựng như trang Excel: mục I–V, mỗi mục có dòng cộng,
+     mỗi dòng có số thứ tự. */
   paySheet(t, khoa){
     const p = this.payParts(t);
+    const sua = !khoa && App.pay ? App.pay.edit : null;
     /* Mỗi mục cách mục trên một dòng trống — nhìn tách bạch như file Excel. */
-    const gap = '<tr class="gap"><td colspan="4"></td></tr>';
-    const sec = (so, ten) => `${so === 'I' ? '' : gap}<tr class="sec"><td colspan="4">${so}. ${ten}</td></tr>`;
-    const cong = (ten, v, am) => `<tr class="tot"><td colspan="3">${ten}</td><td class="r num">${am && v ? '−' : ''}${tien(v)}</td></tr>`;
+    const gap = '<tr class="gap"><td colspan="5"></td></tr>';
+    const sec = (so, ten) => `${so === 'I' ? '' : gap}<tr class="sec"><td colspan="5">${so}. ${ten}</td></tr>`;
+    const cong = (ten, v, am) => `<tr class="tot"><td colspan="4">${ten}</td><td class="r num">${am && v ? '−' : ''}${tien(v)}</td></tr>`;
+    const trong = '<tr><td colspan="5" class="dim">Chưa có.</td></tr>';
     const congTien = t.rows.filter(r => !r.comm_pct), hh = t.rows.filter(r => r.comm_pct);
-    const adj = (ds, am) => ds.map(a => `<tr><td>${esc(a.label)}${a.recurring ? ' <span class="badge">hằng tháng</span>' : ''}
-        ${!khoa ? `<button class="link bad" data-act="payAdjDel" data-id="${a.id}" style="padding:0 4px">×</button>` : ''}</td>
+    const adj = (ds, am) => ds.map((a, i) => sua === a.id
+      ? `<tr class="adjedit"><td colspan="5"><form class="payAdjEdit adjform" data-id="${a.id}" autocomplete="off">
+          <b>Sửa khoản ${i + 1}</b>${this.payAdjFields(a)}
+          <div class="row" style="gap:8px"><button type="button" class="btn sm" data-act="payAdjEditOff">Thôi</button>
+            <button class="btn sm pri grow" type="submit">Lưu</button></div></form></td></tr>`
+      : `<tr><td class="stt">${i + 1}</td><td>${esc(a.label)} <span class="badge${a.recurring ? '' : ' mot'}">${a.recurring ? 'hằng tháng' : '1 lần'}</span>
+        ${a.note ? `<div class="adjnote">${esc(a.note)}</div>` : ''}
+        ${!khoa ? `<div class="adjtools">
+          <button class="chip xs" data-act="payAdjMove" data-id="${a.id}" data-d="-1"${i ? '' : ' disabled'} aria-label="Lên">↑</button>
+          <button class="chip xs" data-act="payAdjMove" data-id="${a.id}" data-d="1"${i < ds.length - 1 ? '' : ' disabled'} aria-label="Xuống">↓</button>
+          <button class="chip xs" data-act="payAdjEdit" data-id="${a.id}">✎ Sửa</button>
+          <button class="chip xs bad" data-act="payAdjDel" data-id="${a.id}">× Xoá</button></div>` : ''}</td>
       <td class="r num">${a.qty || 1}</td><td class="r num">${tien(a.rate || Math.abs(a.amount))}</td>
       <td class="r num${am ? ' bad' : ''}">${am ? '−' : ''}${tien(Math.abs(a.amount))}</td></tr>`).join('');
     return `<table class="tbl xl sheet">
-      <thead><tr><th>Khoản</th><th class="r">SL / Doanh số</th><th class="r">Đơn giá / %</th><th class="r">Thành tiền</th></tr></thead>
+      <thead><tr><th class="stt">#</th><th>Khoản</th><th class="r">SL / Doanh số</th><th class="r">Đơn giá / %</th><th class="r">Thành tiền</th></tr></thead>
       <tbody>
         ${sec('I', 'Lương cứng')}
-        <tr><td>Lương cứng tháng</td><td class="r num">1</td><td class="r num">${tien(t.base)}</td><td class="r num">${tien(t.base)}</td></tr>
+        <tr><td class="stt">1</td><td>Lương cứng tháng</td><td class="r num">1</td><td class="r num">${tien(t.base)}</td><td class="r num">${tien(t.base)}</td></tr>
         ${sec('II', 'Tiền công dịch vụ (theo lượt)')}
-        ${congTien.map(r => `<tr><td>${esc(r.name)}</td><td class="r num">${r.qty}</td>
+        ${congTien.map((r, i) => `<tr><td class="stt">${i + 1}</td><td>${esc(r.name)}</td><td class="r num">${r.qty}</td>
           <td class="r num">${r.rate ? tien(r.rate) : '<span class="dim">chưa đặt</span>'}</td><td class="r num">${r.wage ? tien(r.wage) : ''}</td></tr>`).join('')
-          || '<tr><td colspan="4" class="dim">Chưa có lượt nào.</td></tr>'}
+          || '<tr><td colspan="5" class="dim">Chưa có lượt nào.</td></tr>'}
         ${cong('Cộng II', p.wage)}
         ${sec('III', 'Hoa hồng hoá chất · sản phẩm (% doanh số)')}
-        ${hh.map(r => `<tr><td>${esc(r.name)}</td><td class="r num">${tien(r.sales)}</td>
+        ${hh.map((r, i) => `<tr><td class="stt">${i + 1}</td><td>${esc(r.name)}</td><td class="r num">${tien(r.sales)}</td>
           <td class="r num">${r.comm_pct}%</td><td class="r num">${tien(r.comm)}</td></tr>`).join('')
-          || '<tr><td colspan="4" class="dim">Chưa bán hoá chất / sản phẩm nào.</td></tr>'}
+          || '<tr><td colspan="5" class="dim">Chưa bán hoá chất / sản phẩm nào.</td></tr>'}
         ${cong('Cộng III', p.comm)}
         ${sec('IV', 'Phụ cấp · thưởng · bonus')}
-        ${adj(t.adjust.filter(a => a.amount > 0), false) || '<tr><td colspan="4" class="dim">Chưa có.</td></tr>'}
+        ${adj(t.adjust.filter(a => a.amount > 0), false) || trong}
         ${cong('Cộng IV', p.plus)}
         ${sec('V', 'Khoản trừ — nợ · ứng · bảo hiểm')}
-        ${adj(t.adjust.filter(a => a.amount < 0), true) || '<tr><td colspan="4" class="dim">Chưa có.</td></tr>'}
+        ${adj(t.adjust.filter(a => a.amount < 0), true) || trong}
         ${cong('Cộng V', p.minus, true)}
-        ${gap}<tr class="net"><td colspan="3">THỰC NHẬN = I + II + III + IV − V</td><td class="r num">${tien(t.total)}</td></tr>
+        ${gap}<tr class="net"><td colspan="4">THỰC NHẬN = I + II + III + IV − V</td><td class="r num">${tien(t.total)}</td></tr>
       </tbody></table>
       <div class="dim" style="margin-top:6px">${t.bills} hoá đơn · doanh thu ${tien(t.revenue)}${t.tip ? ` · tip đã nhận trong ngày ${tien(t.tip)} (không tính lại)` : ''}</div>`;
   },
@@ -1828,11 +1853,7 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
         </form></div>
       ${khoa ? '' : `<div class="card"><h3>➕ Thêm khoản cộng / trừ</h3>
         <form id="payAdjForm" class="adjform" data-barber="${t.id}" autocomplete="off">
-          <select class="inp" name="sign"><option value="1">IV · Cộng (phụ cấp, thưởng, bonus)</option><option value="-1">V · Trừ (nợ, ứng, bảo hiểm)</option></select>
-          <input class="inp" name="label" placeholder="Nội dung — vd. Tiền xăng, Clip, Ứng lương" required>
-          <div class="grid2" style="gap:8px"><input class="inp" name="qty" inputmode="numeric" value="1" title="Số lượng">
-            <input class="inp" name="rate" data-money inputmode="numeric" placeholder="Đơn giá / số tiền" required></div>
-          <label class="check"><input type="checkbox" name="recurring" value="1"> Khoản hằng tháng (tháng sau chép lại được)</label>
+          ${this.payAdjFields(null)}
           <button class="btn sm pri" type="submit">Thêm vào bảng</button>
         </form>
         <button class="btn sm" data-act="payCopy" data-id="${t.id}" style="margin-top:10px">↻ Chép các khoản hằng tháng từ tháng trước</button>
@@ -2959,7 +2980,7 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
   audit(rows){
     const ten = {login: 'Đăng nhập', visit_add: 'Ghi lượt', bill_create: 'Tính tiền', visit_void: 'Huỷ hoá đơn', reward_give: 'Trao quà',
       promo_save: 'Sửa khuyến mãi', promo_del: 'Xoá khuyến mãi', payroll_close: 'Chốt lương', payroll_reopen: 'Mở lại lương',
-      payroll_adjust: 'Thưởng / trừ lương', payroll_adjust_del: 'Xoá thưởng / trừ', barbers_save: 'Sửa thợ',
+      payroll_adjust: 'Thưởng / trừ lương', payroll_adjust_del: 'Xoá thưởng / trừ', payroll_adjust_edit: 'Sửa thưởng / trừ', barbers_save: 'Sửa thợ',
       reward_ungive: 'Hoàn quà', customer_create: 'Thêm khách', customer_update: 'Sửa khách',
       services_save: 'Sửa dịch vụ', tiers_save: 'Sửa hạng', program_save: 'Sửa chương trình',
       program_del: 'Xoá chương trình', program_off: 'Tắt chương trình', promo_toggle: 'Bật/tắt khuyến mãi', ticket_cancel: 'Huỷ phiếu khách', steps_save: 'Sửa quy trình phục vụ', program_toggle: 'Bật/tắt chương trình quà', import: 'Nhập KiotViet',

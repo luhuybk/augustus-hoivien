@@ -154,6 +154,8 @@ function mhMigrate(PDO $pdo): void {
   mhAddColumn($pdo, 'payroll_adjust', 'qty', 'INTEGER NOT NULL DEFAULT 1');
   mhAddColumn($pdo, 'payroll_adjust', 'rate', 'INTEGER NOT NULL DEFAULT 0');
   mhAddColumn($pdo, 'payroll_adjust', 'recurring', 'INTEGER NOT NULL DEFAULT 0');
+  mhAddColumn($pdo, 'payroll_adjust', 'note', "TEXT NOT NULL DEFAULT ''");
+  mhAddColumn($pdo, 'payroll_adjust', 'sort', 'INTEGER NOT NULL DEFAULT 0');
   if (mhAddColumn($pdo, 'services', 'grp', "TEXT NOT NULL DEFAULT 'A'")) mhSeedGroups($pdo);
   /* Giảm thêm bằng tay trên từng món (uốn giảm thẳng 100k…), không theo
      hạng — bắt buộc ghi lý do, hiện ⚠ trong sổ ngày cho chủ soát. */
@@ -1246,13 +1248,14 @@ function mhPayroll(string $month): array {
     if ($s && ($s['grp'] === 'D' || $s['kind'] === 'product')) $k['prod'] += $p;
     unset($k);
   }
-  $st = db()->prepare('SELECT * FROM payroll_adjust WHERE month = ? ORDER BY id');
+  $st = db()->prepare('SELECT * FROM payroll_adjust WHERE month = ? ORDER BY sort, id');
   $st->execute([$month]);
   foreach ($st->fetchAll() as $a) {
     $b = (int)$a['barber_id'];
     if (!isset($tho[$b])) continue;
     $tho[$b]['adjust'][] = ['id' => (int)$a['id'], 'label' => $a['label'], 'amount' => (int)$a['amount'],
-                            'qty' => (int)$a['qty'], 'rate' => (int)$a['rate'], 'recurring' => (int)$a['recurring']];
+                            'qty' => (int)$a['qty'], 'rate' => (int)$a['rate'], 'recurring' => (int)$a['recurring'],
+                            'note' => (string)$a['note']];
     $tho[$b]['adj'] += (int)$a['amount'];
   }
   $ra = [];
@@ -1356,6 +1359,23 @@ function mhDrawerPeople(): array {
                         'in_shift' => $r['vao'] !== null];
   }
   return array_values($ten);
+}
+
+/* Khoản cộng / trừ lương: đọc và kiểm ô nhập (dùng chung cho thêm và sửa). */
+function mhPayAdjInput(): array {
+  $label = trim((string)inp('label', ''));
+  $qty = max(1, min(10000, (int)inp('qty', 1)));
+  $rate = abs((int)inp('rate', 0));
+  $amt = (inp('sign', 1) < 0 ? -1 : 1) * $qty * $rate;
+  if ($label === '') out(['ok' => false, 'error' => 'Ghi nội dung (thưởng, ứng lương…).'], 400);
+  if ($amt === 0) out(['ok' => false, 'error' => 'Nhập số tiền.'], 400);
+  return ['label' => mb_substr($label, 0, 120), 'qty' => $qty, 'rate' => $rate, 'amount' => $amt,
+          'recurring' => inp('recurring') ? 1 : 0, 'note' => mb_substr(trim((string)inp('note', '')), 0, 300)];
+}
+
+function mhPayClosedOr409(string $m): void {
+  $st = db()->prepare('SELECT 1 FROM payroll_closed WHERE month = ?'); $st->execute([$m]);
+  if ($st->fetchColumn()) out(['ok' => false, 'error' => 'Tháng này đã chốt lương — mở lại rồi mới sửa.'], 409);
 }
 
 /* ---------------- chấm công (mã 6 số như bên gym) ---------------- */
