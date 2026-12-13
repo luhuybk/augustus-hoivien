@@ -848,3 +848,8 @@ details.card>summary::-webkit-details-marker{display:none}
 .tbl.xl.sheet th{white-space:normal}
 .tbl.xl.sheet th,.tbl.xl.sheet td{padding:7px 8px}
 .tbl.sheet th.pnote,.tbl.sheet td.pnote{min-width:120px}
+/* Sửa / xoá khoản: bấm tên hoặc bút chì nhỏ — Xoá nằm trong khung sửa, dòng không phình. */
+.adjlbl{cursor:pointer}
+.adjlbl:hover{color:var(--acc);text-decoration:underline;text-underline-offset:3px}
+.adjpen{background:none;border:0;padding:0 4px;margin-left:2px;color:var(--tx3);font-size:14px;cursor:pointer;line-height:1;vertical-align:middle}
+.adjpen:hover{color:var(--acc)}

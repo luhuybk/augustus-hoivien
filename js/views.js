@@ -1794,14 +1794,14 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
     const adj = (ds, am) => ds.map((a, i) => sua === a.id
       ? `<tr class="adjedit"><td colspan="6"><form class="payAdjEdit adjform" data-id="${a.id}" autocomplete="off">
           <b>Sửa khoản ${i + 1}</b>${this.payAdjFields(a)}
-          <div class="row" style="gap:8px"><button type="button" class="btn sm" data-act="payAdjEditOff">Thôi</button>
+          <div class="row" style="gap:8px"><button type="button" class="btn sm bad" data-act="payAdjDel" data-id="${a.id}">× Xoá khoản</button>
+            <button type="button" class="btn sm" data-act="payAdjEditOff">Thôi</button>
             <button class="btn sm pri grow" type="submit">Lưu</button></div></form></td></tr>`
       : `<tr class="adjrow" data-sec="${am ? 'V' : 'IV'}" data-id="${a.id}">
       <td class="stt">${!khoa && ds.length > 1 ? '<span class="dragh" title="Giữ và kéo để đổi chỗ">⠿</span>' : ''}<span class="sttn">${i + 1}</span></td>
-      <td>${esc(a.label)} <span class="badge${a.recurring ? '' : ' mot'}">${a.recurring ? 'hằng tháng' : '1 lần'}</span>
-        ${!khoa ? `<div class="adjtools">
-          <button class="chip xs" data-act="payAdjEdit" data-id="${a.id}">✎ Sửa</button>
-          <button class="chip xs bad" data-act="payAdjDel" data-id="${a.id}">× Xoá</button></div>` : ''}</td>
+      <td>${!khoa ? `<span class="adjlbl" data-act="payAdjEdit" data-id="${a.id}" title="Bấm để sửa / xoá">${esc(a.label)}</span>` : esc(a.label)}
+        <span class="badge${a.recurring ? '' : ' mot'}">${a.recurring ? 'hằng tháng' : '1 lần'}</span>
+        ${!khoa ? `<button class="adjpen" data-act="payAdjEdit" data-id="${a.id}" title="Sửa / xoá" aria-label="Sửa ${esc(a.label)}">✎</button>` : ''}</td>
       <td class="r num">${a.qty || 1}</td><td class="r num">${tien(a.rate || Math.abs(a.amount))}</td>
       <td class="r num${am ? ' bad' : ''}">${am ? '−' : ''}${tien(Math.abs(a.amount))}</td>
       <td class="pnote">${esc(a.note || '')}</td></tr>`).join('');
