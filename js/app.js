@@ -72,6 +72,7 @@ const App = {
     document.addEventListener('input',  e => this.onInput(e));
     document.addEventListener('change', e => this.onChange(e));
     document.addEventListener('keydown', e => this.onKey(e));
+    document.addEventListener('pointerdown', e => { const h = e.target.closest && e.target.closest('.dragh'); if (h) this.payDrag(e, h); });
     /* Kéo cửa sổ hẹp lại / rộng ra thì đổi giữa chia đôi và một cột. */
     let rz;
     window.addEventListener('resize', () => {
@@ -1217,6 +1218,46 @@ const App = {
     return ds.find(v => v.id === id);
   },
 
+  /* Kéo thả khoản cộng / trừ: giữ ô ⠿ rồi kéo lên / xuống trong cùng mục.
+     Dùng pointer events nên chạy cả chuột lẫn ngón tay. Thả ra là lưu. */
+  payDrag(e, h){
+    const row = h.closest('tr.adjrow');
+    if (!row) return;
+    e.preventDefault();
+    const sec = row.dataset.sec, body = row.parentNode;
+    const cung = () => [...body.querySelectorAll(`tr.adjrow[data-sec="${sec}"]`)];
+    const truoc = cung().map(r => r.dataset.id).join(',');
+    row.classList.add('dragging');
+    const move = ev => {
+      ev.preventDefault();
+      const ds = cung();
+      for (const r of ds){
+        if (r === row) continue;
+        const b = r.getBoundingClientRect();
+        if (ev.clientY > b.top && ev.clientY < b.bottom){
+          const sau = ev.clientY > b.top + b.height / 2;
+          if (sau && r.nextElementSibling !== row) r.after(row);
+          else if (!sau && r.previousElementSibling !== row) r.before(row);
+          break;
+        }
+      }
+      cung().forEach((r, i) => { const n = r.querySelector('.sttn'); if (n) n.textContent = i + 1; });
+    };
+    const up = async () => {
+      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+      row.classList.remove('dragging');
+      const ids = cung().map(r => Number(r.dataset.id));
+      if (ids.join(',') === truoc) return;
+      try{
+        this.data.payroll = await API.call('payroll_adjust_order', {ids});
+        toast('Đã đổi thứ tự', 'ok');
+      }catch(err){ toast(err.message, 'bad'); }
+      this.payVe();
+    };
+    /* Nghe trên window: dời dòng trong bảng làm mất pointer capture của ô ⠿. */
+    window.addEventListener('pointermove', move, {passive: false}); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+  },
+
   payVe(){ const y = window.scrollY; $('#view').innerHTML = Views.payroll(this.data.payroll, this.pay); window.scrollTo(0, y); },
 
   printPayroll(){
@@ -1617,9 +1658,6 @@ const App = {
           return;
         case 'payAdjEdit': this.pay.edit = id; return this.payVe();
         case 'payAdjEditOff': this.pay.edit = null; return this.payVe();
-        case 'payAdjMove':
-          this.data.payroll = await API.call('payroll_adjust_move', {id, dir: Number(el.dataset.d)});
-          return this.payVe();
         case 'payAdjDel': {
           if (!this.hoiLai(el, 'Xoá?')) return;
           this.data.payroll = await API.call('payroll_adjust_del', {id});

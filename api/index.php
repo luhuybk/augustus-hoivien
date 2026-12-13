@@ -2145,23 +2145,27 @@ case 'payroll_adjust_save': {
   out(['ok' => true, 'closed' => null] + mhPayroll($a['month']));
 }
 
-/* Đổi thứ tự: đổi chỗ với khoản liền trên / dưới trong cùng mục (IV cộng, V trừ). */
-case 'payroll_adjust_move': {
+/* Đổi thứ tự (kéo thả): nhận danh sách id của MỘT mục theo thứ tự mới. Mọi
+   id phải cùng tháng, cùng thợ, cùng mục (IV cộng / V trừ). */
+case 'payroll_adjust_order': {
   mhRequireOwner();
-  $st = db()->prepare('SELECT * FROM payroll_adjust WHERE id = ?'); $st->execute([(int)inp('id', 0)]);
-  $a = $st->fetch();
-  if (!$a) out(['ok' => false, 'error' => 'Không tìm thấy.'], 404);
+  $ids = array_values(array_unique(array_map('intval', (array)inp('ids', []))));
+  if (!$ids || count($ids) > 200) out(['ok' => false, 'error' => 'Không có khoản nào.'], 400);
+  $st = db()->prepare('SELECT id, month, barber_id, amount FROM payroll_adjust WHERE id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')');
+  $st->execute($ids);
+  $rows = $st->fetchAll();
+  if (count($rows) !== count($ids)) out(['ok' => false, 'error' => 'Có khoản đã bị xoá — tải lại trang.'], 409);
+  $k = fn($r) => $r['month'] . '|' . $r['barber_id'] . '|' . ((int)$r['amount'] > 0 ? '+' : '-');
+  if (count(array_unique(array_map($k, $rows))) !== 1) out(['ok' => false, 'error' => 'Chỉ đổi chỗ trong cùng một mục.'], 400);
+  $a = $rows[0];
   mhPayClosedOr409($a['month']);
+  /* Các khoản còn lại của mục (nếu máy đang xem thiếu) xếp sau. */
   $st = db()->prepare('SELECT id FROM payroll_adjust WHERE month = ? AND barber_id = ? AND amount ' . ((int)$a['amount'] > 0 ? '> 0' : '< 0') . ' ORDER BY sort, id');
   $st->execute([$a['month'], $a['barber_id']]);
-  $ids = array_map('intval', $st->fetchAll(PDO::FETCH_COLUMN));
-  $i = array_search((int)$a['id'], $ids, true);
-  $j = $i + ((int)inp('dir', 1) < 0 ? -1 : 1);
-  if ($i !== false && $j >= 0 && $j < count($ids)) {
-    [$ids[$i], $ids[$j]] = [$ids[$j], $ids[$i]];
-    $up = db()->prepare('UPDATE payroll_adjust SET sort = ? WHERE id = ?');
-    foreach ($ids as $k => $id) $up->execute([$k + 1, $id]);
-  }
+  $tat = array_map('intval', $st->fetchAll(PDO::FETCH_COLUMN));
+  $thuTu = array_merge($ids, array_values(array_diff($tat, $ids)));
+  $up = db()->prepare('UPDATE payroll_adjust SET sort = ? WHERE id = ?');
+  foreach ($thuTu as $n => $id) $up->execute([$n + 1, $id]);
   out(['ok' => true, 'closed' => null] + mhPayroll($a['month']));
 }
 
