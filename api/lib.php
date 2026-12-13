@@ -156,6 +156,7 @@ function mhMigrate(PDO $pdo): void {
   mhAddColumn($pdo, 'payroll_adjust', 'recurring', 'INTEGER NOT NULL DEFAULT 0');
   mhAddColumn($pdo, 'payroll_adjust', 'note', "TEXT NOT NULL DEFAULT ''");
   mhAddColumn($pdo, 'payroll_adjust', 'sort', 'INTEGER NOT NULL DEFAULT 0');
+  mhAddColumn($pdo, 'payroll_adjust', 'grp', "TEXT NOT NULL DEFAULT ''");
   if (mhAddColumn($pdo, 'services', 'grp', "TEXT NOT NULL DEFAULT 'A'")) mhSeedGroups($pdo);
   /* Giảm thêm bằng tay trên từng món (uốn giảm thẳng 100k…), không theo
      hạng — bắt buộc ghi lý do, hiện ⚠ trong sổ ngày cho chủ soát. */
@@ -1255,7 +1256,7 @@ function mhPayroll(string $month): array {
     if (!isset($tho[$b])) continue;
     $tho[$b]['adjust'][] = ['id' => (int)$a['id'], 'label' => $a['label'], 'amount' => (int)$a['amount'],
                             'qty' => (int)$a['qty'], 'rate' => (int)$a['rate'], 'recurring' => (int)$a['recurring'],
-                            'note' => (string)$a['note']];
+                            'note' => (string)$a['note'], 'grp' => (string)$a['grp']];
     $tho[$b]['adj'] += (int)$a['amount'];
   }
   $ra = [];
@@ -1370,7 +1371,8 @@ function mhPayAdjInput(): array {
   if ($label === '') out(['ok' => false, 'error' => 'Ghi nội dung (thưởng, ứng lương…).'], 400);
   if ($amt === 0) out(['ok' => false, 'error' => 'Nhập số tiền.'], 400);
   return ['label' => mb_substr($label, 0, 120), 'qty' => $qty, 'rate' => $rate, 'amount' => $amt,
-          'recurring' => inp('recurring') ? 1 : 0, 'note' => mb_substr(trim((string)inp('note', '')), 0, 300)];
+          'recurring' => inp('recurring') ? 1 : 0, 'note' => mb_substr(trim((string)inp('note', '')), 0, 300),
+          'grp' => mb_substr(trim(preg_replace('/\s+/u', ' ', (string)inp('grp', ''))), 0, 40)];
 }
 
 function mhPayClosedOr409(string $m): void {

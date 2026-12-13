@@ -1768,11 +1768,31 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
   },
 
   /* Ô nhập của một khoản cộng / trừ — dùng chung cho Thêm và Sửa. */
+  /* Gợi ý nhóm: nhóm hay dùng + nhóm đã có trong bảng lương tháng này. */
+  payGrpList(){
+    const co = new Set(['Phụ cấp', 'Thưởng', 'Bonus', 'Ứng lương', 'Nợ', 'Bảo hiểm']);
+    ((App.data.payroll || {}).rows || []).forEach(t => (t.adjust || []).forEach(a => a.grp && co.add(a.grp)));
+    return `<datalist id="payGrpList">${[...co].map(g => `<option value="${esc(g)}">`).join('')}</datalist>`;
+  },
+
+  /* Khoản IV / V gom theo nhóm: nhóm xếp theo khoản đứng đầu của nhóm,
+     khoản không nhóm vào "Khác" (chỉ hiện tên nhóm khi mục có ít nhất một nhóm). */
+  payGroups(ds){
+    const thu = [], map = {};
+    ds.forEach(a => { const g = a.grp || ''; if (!map[g]){ map[g] = []; thu.push(g); } map[g].push(a); });
+    const coNhom = thu.some(g => g);
+    const ra = thu.filter(g => g).map(g => ({g, ds: map[g]}));
+    if (map['']) ra.push({g: coNhom ? 'Khác' : '', ds: map['']});
+    return ra;
+  },
+
   payAdjFields(a){
     a = a || {amount: 1, qty: 1, recurring: 0};
     const tru = a.amount < 0;
     return `<select class="inp" name="sign"><option value="1"${tru ? '' : ' selected'}>IV · Cộng (phụ cấp, thưởng, bonus)</option><option value="-1"${tru ? ' selected' : ''}>V · Trừ (nợ, ứng, bảo hiểm)</option></select>
-      <input class="inp" name="label" placeholder="Nội dung — vd. Tiền xăng, Clip, Ứng lương" value="${esc(a.label || '')}" maxlength="120" required>
+      <div class="grid2" style="gap:8px"><label class="flabel">Nhóm <span class="dim">(gom các khoản cùng loại)</span><input class="inp" name="grp" list="payGrpList" placeholder="vd. Phụ cấp" value="${esc(a.grp || '')}" maxlength="40"></label>
+        <label class="flabel">Nội dung<input class="inp" name="label" placeholder="vd. Tiền xăng, Giặt khăn" value="${esc(a.label || '')}" maxlength="120" required></label></div>
+      ${this.payGrpList()}
       <div class="grid2" style="gap:8px"><label class="flabel">Số lượng<input class="inp" name="qty" inputmode="numeric" value="${a.qty || 1}"></label>
         <label class="flabel">Đơn giá / số tiền<input class="inp" name="rate" data-money inputmode="numeric" placeholder="vd. 500.000" value="${a.rate || a.amount ? soTien(a.rate || Math.abs(a.amount)) : ''}" required></label></div>
       <select class="inp" name="recurring"><option value="0"${a.recurring ? '' : ' selected'}>Một lần — chỉ tháng này</option><option value="1"${a.recurring ? ' selected' : ''}>Hằng tháng — tháng sau chép lại được</option></select>
@@ -1791,20 +1811,24 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
     const trong = '<tr><td colspan="6" class="dim">Chưa có.</td></tr>';
     const congTien = t.rows.filter(r => !r.comm_pct), hh = t.rows.filter(r => r.comm_pct);
     /* Khoản IV / V: kéo ô # (⠿) để đổi chỗ trong cùng mục. */
-    const adj = (ds, am) => ds.map((a, i) => sua === a.id
+    const adj = (all, am) => { let so = 0; return this.payGroups(all).map(({g, ds}) => {
+      const tong = ds.reduce((x, a) => x + Math.abs(a.amount), 0);
+      const nhieuNhom = this.payGroups(all).length > 1;
+      const dau = g ? `<tr class="subgrp" data-sec="${am ? 'V' : 'IV'}" data-g="${esc(g)}"><td class="stt">${!khoa && nhieuNhom && ds[0].grp ? '<span class="dragh" title="Giữ và kéo để đổi chỗ cả nhóm">⠿</span>' : ''}</td><td colspan="3">${esc(g)} <span class="dim">· ${ds.length} khoản</span></td><td class="r num${am ? ' bad' : ''}">${am ? '−' : ''}${tien(tong)}</td><td></td></tr>` : '';
+      return dau + ds.map((a, k) => { const i = so++; return sua === a.id
       ? `<tr class="adjedit"><td colspan="6"><form class="payAdjEdit adjform" data-id="${a.id}" autocomplete="off">
           <b>Sửa khoản ${i + 1}</b>${this.payAdjFields(a)}
           <div class="row" style="gap:8px"><button type="button" class="btn sm bad" data-act="payAdjDel" data-id="${a.id}">× Xoá khoản</button>
             <button type="button" class="btn sm" data-act="payAdjEditOff">Thôi</button>
             <button class="btn sm pri grow" type="submit">Lưu</button></div></form></td></tr>`
-      : `<tr class="adjrow" data-sec="${am ? 'V' : 'IV'}" data-id="${a.id}">
-      <td class="stt">${!khoa && ds.length > 1 ? '<span class="dragh" title="Giữ và kéo để đổi chỗ">⠿</span>' : ''}<span class="sttn">${i + 1}</span></td>
+      : `<tr class="adjrow${g ? ' ingrp' : ''}" data-sec="${am ? 'V' : 'IV'}" data-grp="${esc(a.grp || '')}" data-id="${a.id}">
+      <td class="stt">${!khoa && ds.length > 1 ? '<span class="dragh" title="Giữ và kéo để đổi chỗ trong nhóm">⠿</span>' : ''}<span class="sttn">${i + 1}</span></td>
       <td>${!khoa ? `<span class="adjlbl" data-act="payAdjEdit" data-id="${a.id}" title="Bấm để sửa / xoá">${esc(a.label)}</span>` : esc(a.label)}
         <span class="badge${a.recurring ? '' : ' mot'}">${a.recurring ? 'hằng tháng' : '1 lần'}</span>
         ${!khoa ? `<button class="adjpen" data-act="payAdjEdit" data-id="${a.id}" title="Sửa / xoá" aria-label="Sửa ${esc(a.label)}">✎</button>` : ''}</td>
       <td class="r num">${a.qty || 1}</td><td class="r num">${tien(a.rate || Math.abs(a.amount))}</td>
       <td class="r num${am ? ' bad' : ''}">${am ? '−' : ''}${tien(Math.abs(a.amount))}</td>
-      <td class="pnote">${esc(a.note || '')}</td></tr>`).join('');
+      <td class="pnote">${esc(a.note || '')}</td></tr>`; }).join(''); }).join(''); };
     return `<table class="tbl xl sheet">
       <thead><tr><th class="stt">#</th><th>Khoản</th><th class="r">SL / Doanh số</th><th class="r">Đơn giá / %</th><th class="r">Thành tiền</th><th class="pnote">Ghi chú</th></tr></thead>
       <tbody>

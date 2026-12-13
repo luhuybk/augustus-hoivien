@@ -393,7 +393,7 @@ button.tcard:hover{background:var(--bg3)}
 .ptabs button.on{background:var(--bg2);border-color:var(--line);color:var(--acc);box-shadow:0 2px 0 var(--bg2)}
 .paygrid > div{min-width:0}
 .kpi{margin-bottom:8px}
-@media (min-width:1200px){ .paygrid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:12px;align-items:start} }
+@media (min-width:1400px){ .paygrid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:12px;align-items:start} }
 .paygrid > div:first-child{overflow-x:auto}
 
 /* ---------------- chốt ca: 4 khung ---------------- */
@@ -847,9 +847,18 @@ details.card>summary::-webkit-details-marker{display:none}
 .tbl.sheet tr.dragging .dragh{cursor:grabbing;color:var(--acc)}
 .tbl.xl.sheet th{white-space:normal}
 .tbl.xl.sheet th,.tbl.xl.sheet td{padding:7px 8px}
-.tbl.sheet th.pnote,.tbl.sheet td.pnote{min-width:120px}
+.tbl.sheet th.pnote,.tbl.sheet td.pnote{min-width:100px}
 /* Sửa / xoá khoản: bấm tên hoặc bút chì nhỏ — Xoá nằm trong khung sửa, dòng không phình. */
 .adjlbl{cursor:pointer}
 .adjlbl:hover{color:var(--acc);text-decoration:underline;text-underline-offset:3px}
 .adjpen{background:none;border:0;padding:0 4px;margin-left:2px;color:var(--tx3);font-size:14px;cursor:pointer;line-height:1;vertical-align:middle}
 .adjpen:hover{color:var(--acc)}
+/* Nhóm nhỏ trong mục IV / V — đường kẻ phân tách + tổng nhóm. */
+.tbl.sheet tr.subgrp td{border-top:2px solid rgba(214,165,74,.5);background:var(--bg2);font-weight:700;font-size:13px;padding-top:6px;padding-bottom:6px}
+.tbl.sheet tr.subgrp td .dim{font-weight:400;font-size:12px}
+.tbl.sheet tr.ingrp td:nth-child(2){padding-left:18px}
+.tbl.sheet tr.adjrow td:nth-child(2){white-space:nowrap}
+.tbl.sheet tr.adjrow .badge{font-size:10.5px;padding:1px 6px}
+.tbl.sheet td .badge{white-space:nowrap}
+.tbl.sheet tr.subgrp .dragh{margin-right:2px}
+.tbl.sheet tr.subgrp.dragging td{background:rgba(214,165,74,.18)}

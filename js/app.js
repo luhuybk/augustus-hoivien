@@ -1221,12 +1221,15 @@ const App = {
   /* Kéo thả khoản cộng / trừ: giữ ô ⠿ rồi kéo lên / xuống trong cùng mục.
      Dùng pointer events nên chạy cả chuột lẫn ngón tay. Thả ra là lưu. */
   payDrag(e, h){
+    if (h.closest('tr.subgrp')) return this.payDragGrp(e, h);
     const row = h.closest('tr.adjrow');
     if (!row) return;
     e.preventDefault();
-    const sec = row.dataset.sec, body = row.parentNode;
-    const cung = () => [...body.querySelectorAll(`tr.adjrow[data-sec="${sec}"]`)];
-    const truoc = cung().map(r => r.dataset.id).join(',');
+    const sec = row.dataset.sec, grp = row.dataset.grp, body = row.parentNode;
+    /* Chỉ kéo trong cùng nhóm; lưu thì gửi cả mục theo thứ tự trên màn. */
+    const caMuc = () => [...body.querySelectorAll(`tr.adjrow[data-sec="${sec}"]`)];
+    const cung = () => caMuc().filter(r => r.dataset.grp === grp);
+    const truoc = caMuc().map(r => r.dataset.id).join(',');
     row.classList.add('dragging');
     const move = ev => {
       ev.preventDefault();
@@ -1241,12 +1244,12 @@ const App = {
           break;
         }
       }
-      cung().forEach((r, i) => { const n = r.querySelector('.sttn'); if (n) n.textContent = i + 1; });
+      caMuc().forEach((r, i) => { const n = r.querySelector('.sttn'); if (n) n.textContent = i + 1; });
     };
     const up = async () => {
       window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
       row.classList.remove('dragging');
-      const ids = cung().map(r => Number(r.dataset.id));
+      const ids = caMuc().map(r => Number(r.dataset.id));
       if (ids.join(',') === truoc) return;
       try{
         this.data.payroll = await API.call('payroll_adjust_order', {ids});
@@ -1255,6 +1258,44 @@ const App = {
       this.payVe();
     };
     /* Nghe trên window: dời dòng trong bảng làm mất pointer capture của ô ⠿. */
+    window.addEventListener('pointermove', move, {passive: false}); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+  },
+
+  /* Kéo cả nhóm (dòng tên nhóm): dời khối tên nhóm + các khoản của nó lên /
+     xuống giữa các nhóm khác trong cùng mục. */
+  payDragGrp(e, h){
+    const head = h.closest('tr.subgrp'), sec = head.dataset.sec, body = head.parentNode;
+    e.preventDefault();
+    const caMuc = () => [...body.querySelectorAll(`tr.adjrow[data-sec="${sec}"]`)];
+    const heads = () => [...body.querySelectorAll(`tr.subgrp[data-sec="${sec}"]`)];
+    const khoi = hd => { const ra = [hd]; let r = hd.nextElementSibling;
+      while (r && r.classList.contains('adjrow')){ ra.push(r); r = r.nextElementSibling; } return ra; };
+    const truoc = caMuc().map(r => r.dataset.id).join(',');
+    const minh = khoi(head);
+    minh.forEach(r => r.classList.add('dragging'));
+    const move = ev => {
+      ev.preventDefault();
+      for (const hd of heads()){
+        if (hd === head) continue;
+        const kb = khoi(hd), top = kb[0].getBoundingClientRect().top, bot = kb[kb.length - 1].getBoundingClientRect().bottom;
+        if (ev.clientY < top || ev.clientY > bot) continue;
+        if (ev.clientY < (top + bot) / 2){ if (minh[minh.length - 1].nextElementSibling !== hd) minh.forEach(r => hd.before(r)); }
+        else { let sau = kb[kb.length - 1]; if (sau.nextElementSibling !== head) minh.forEach(r => { sau.after(r); sau = r; }); }
+        break;
+      }
+      caMuc().forEach((r, i) => { const n = r.querySelector('.sttn'); if (n) n.textContent = i + 1; });
+    };
+    const up = async () => {
+      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+      minh.forEach(r => r.classList.remove('dragging'));
+      const ids = caMuc().map(r => Number(r.dataset.id));
+      if (ids.join(',') === truoc) return;
+      try{
+        this.data.payroll = await API.call('payroll_adjust_order', {ids});
+        toast('Đã đổi thứ tự nhóm', 'ok');
+      }catch(err){ toast(err.message, 'bad'); }
+      this.payVe();
+    };
     window.addEventListener('pointermove', move, {passive: false}); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
   },
 
@@ -2409,7 +2450,7 @@ const App = {
       if (f.classList.contains('payAdjEdit')){
         this.data.payroll = await API.call('payroll_adjust_save', {id: Number(f.dataset.id), label: v.label, sign: Number(v.sign),
                                            qty: Number(v.qty) || 1, rate: Number(String(v.rate).replace(/\D/g, '')),
-                                           recurring: Number(v.recurring) ? 1 : 0, note: v.note || ''});
+                                           recurring: Number(v.recurring) ? 1 : 0, note: v.note || '', grp: v.grp || ''});
         this.pay.edit = null;
         toast('Đã lưu', 'ok');
         $('#view').innerHTML = Views.payroll(this.data.payroll, this.pay);
@@ -2419,7 +2460,7 @@ const App = {
         this.data.payroll = await API.call('payroll_adjust_add', {month: this.data.payroll.month,
                                            barber_id: Number(f.dataset.barber), label: v.label, sign: Number(v.sign),
                                            qty: Number(v.qty) || 1, rate: Number(String(v.rate).replace(/\D/g, '')),
-                                           recurring: Number(v.recurring) ? 1 : 0, note: v.note || ''});
+                                           recurring: Number(v.recurring) ? 1 : 0, note: v.note || '', grp: v.grp || ''});
         toast('Đã thêm', 'ok');
         $('#view').innerHTML = Views.payroll(this.data.payroll, this.pay);
         return;
