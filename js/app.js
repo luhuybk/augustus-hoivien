@@ -1217,6 +1217,8 @@ const App = {
     return ds.find(v => v.id === id);
   },
 
+  payVe(){ const y = window.scrollY; $('#view').innerHTML = Views.payroll(this.data.payroll, this.pay); window.scrollTo(0, y); },
+
   printPayroll(){
     const d = this.data.payroll;
     const t = d.rows.find(x => x.id === this.pay.open);
@@ -1613,10 +1615,16 @@ const App = {
           this.pay.open = id;
           $('#view').innerHTML = Views.payroll(this.data.payroll, this.pay);
           return;
+        case 'payAdjEdit': this.pay.edit = id; return this.payVe();
+        case 'payAdjEditOff': this.pay.edit = null; return this.payVe();
+        case 'payAdjMove':
+          this.data.payroll = await API.call('payroll_adjust_move', {id, dir: Number(el.dataset.d)});
+          return this.payVe();
         case 'payAdjDel': {
           if (!this.hoiLai(el, 'Xoá?')) return;
           this.data.payroll = await API.call('payroll_adjust_del', {id});
-          $('#view').innerHTML = Views.payroll(this.data.payroll, this.pay);
+          this.pay.edit = null;
+          return this.payVe();
           return;
         }
         case 'payClose': {
@@ -2172,7 +2180,7 @@ const App = {
       this.shiftUi[{shOpen: 'opening', shCount: 'counted', shKeep: 'keep', shNote: 'note'}[t.id]] = t.value;
       return this.shiftLive();
     }
-    if (t.closest && t.closest('#moveForm, #payAdjForm, #kpiForm')){
+    if (t.closest && t.closest('#moveForm, #payAdjForm, #kpiForm, .payAdjEdit')){
       if (t.dataset.money !== undefined) this.dinhDangTien(t);
       return;
     }
@@ -2360,11 +2368,20 @@ const App = {
         this.pos.newCus = false;
         return await this.posPick(id);
       }
+      if (f.classList.contains('payAdjEdit')){
+        this.data.payroll = await API.call('payroll_adjust_save', {id: Number(f.dataset.id), label: v.label, sign: Number(v.sign),
+                                           qty: Number(v.qty) || 1, rate: Number(String(v.rate).replace(/\D/g, '')),
+                                           recurring: Number(v.recurring) ? 1 : 0, note: v.note || ''});
+        this.pay.edit = null;
+        toast('Đã lưu', 'ok');
+        $('#view').innerHTML = Views.payroll(this.data.payroll, this.pay);
+        return;
+      }
       if (f.id === 'payAdjForm'){
         this.data.payroll = await API.call('payroll_adjust_add', {month: this.data.payroll.month,
                                            barber_id: Number(f.dataset.barber), label: v.label, sign: Number(v.sign),
                                            qty: Number(v.qty) || 1, rate: Number(String(v.rate).replace(/\D/g, '')),
-                                           recurring: v.recurring ? 1 : 0});
+                                           recurring: Number(v.recurring) ? 1 : 0, note: v.note || ''});
         toast('Đã thêm', 'ok');
         $('#view').innerHTML = Views.payroll(this.data.payroll, this.pay);
         return;

@@ -393,7 +393,8 @@ button.tcard:hover{background:var(--bg3)}
 .ptabs button.on{background:var(--bg2);border-color:var(--line);color:var(--acc);box-shadow:0 2px 0 var(--bg2)}
 .paygrid > div{min-width:0}
 .kpi{margin-bottom:8px}
-@media (min-width:1000px){ .paygrid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:12px;align-items:start} }
+@media (min-width:1200px){ .paygrid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:12px;align-items:start} }
+.paygrid > div:first-child{overflow-x:auto}
 
 /* ---------------- chốt ca: 4 khung ---------------- */
 .mods{display:grid;gap:12px;margin-bottom:12px}
@@ -827,3 +828,14 @@ details.card>summary::-webkit-details-marker{display:none}
 .ccstat b{font-size:20px}
 .list .item.on{border-color:var(--acc);background:var(--bg3)}
 @media (max-width:560px){ .cccode{font-size:48px;letter-spacing:4px} }
+
+/* ---------- bảng lương: khoản cộng / trừ ---------- */
+.tbl.sheet th.stt,.tbl.sheet td.stt{width:28px;text-align:center;color:var(--tx3);padding-left:4px;padding-right:4px}
+.adjnote{font-size:12.5px;color:var(--tx2);margin-top:2px;white-space:normal}
+.adjtools{display:flex;gap:4px;flex-wrap:wrap;margin-top:5px}
+.chip.xs{padding:2px 8px;font-size:12px;min-height:0;line-height:1.5}
+.chip.xs.bad{color:var(--bad)}
+.chip.xs:disabled{opacity:.35}
+.badge.mot{opacity:.7}
+.tbl.sheet tr.adjedit td{background:var(--bg3);padding:10px}
+.tbl.sheet tr.adjedit .adjform{display:flex;flex-direction:column;gap:8px}
