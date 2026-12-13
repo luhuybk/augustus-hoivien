@@ -292,6 +292,7 @@ CREATE TABLE IF NOT EXISTS payroll_adjust (
   recurring   INTEGER NOT NULL DEFAULT 0,
   note        TEXT    NOT NULL DEFAULT '',
   sort        INTEGER NOT NULL DEFAULT 0,    -- thứ tự trong mục IV / V
+  grp         TEXT    NOT NULL DEFAULT '',   -- nhóm nhỏ trong mục: Phụ cấp, Thưởng, Ứng lương…
   created_at  INTEGER NOT NULL,
   created_by  INTEGER
 );
