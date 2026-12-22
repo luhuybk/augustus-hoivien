@@ -18,6 +18,7 @@ header('X-Content-Type-Options: nosniff');
 header('Referrer-Policy: no-referrer');
 
 function out(array $data, int $code = 200) {
+  if (class_exists('MhKho', false)) MhKho::dong(!empty($data['ok']));   // đang khoá sổ thì ghi vào / bỏ đi (lib.php)
   http_response_code($code);
   echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
   exit;
@@ -434,6 +435,7 @@ case 'customer_create': {
   if (!preg_match('/^0\d{9}$/', $phone))
     out(['ok' => false, 'error' => 'Số điện thoại phải đủ 10 số, bắt đầu bằng 0.'], 400);
 
+  db()->beginTransaction();
   if ($c = mhFindByPhone($phone))
     out(['ok' => false, 'code' => 'exists', 'id' => (int)$c['id'],
          'error' => 'Số này đã có trong danh sách: ' . ($c['name'] ?: 'chưa có tên') . '.'], 409);
@@ -449,6 +451,8 @@ case 'customer_update': {
   $name  = trim((string)inp('name', ''));
   $phone = mhPhone((string)inp('phone', ''));
   $note  = trim((string)inp('note', ''));
+  $pdo = db();
+  $pdo->beginTransaction();
   $c = mhCustomerRow($id);
   if (!$c) out(['ok' => false, 'error' => 'Không tìm thấy khách.'], 404);
   if (strlen($phone) < 9) out(['ok' => false, 'error' => 'Số điện thoại chưa đúng.'], 400);
@@ -456,8 +460,6 @@ case 'customer_update': {
   if ($khac && $khac['id'] !== $id)
     out(['ok' => false, 'error' => 'Số này đang thuộc về khách "' . $khac['name']
          . '". Nếu là cùng một người thì dùng "Gộp khách trùng".'], 409);
-  $pdo = db();
-  $pdo->beginTransaction();
   /* Đổi số: giữ số cũ làm số phụ — hoá đơn KiotViet cũ mang số cũ vẫn về
      đúng người, và khách đọc số cũ ở quầy vẫn tra ra. */
   if ($c['phone'] !== $phone) {
@@ -470,7 +472,6 @@ case 'customer_update': {
     [$bd, $by] = mhParseBday(inp('bd_day'), inp('bd_month'), inp('bd_year'));
     $pdo->prepare('UPDATE customers SET birthday = ?, birth_year = ? WHERE id = ?')->execute([$bd, $by, $id]);
   }
-  $pdo->commit();
   mhAudit($u['id'], 'customer_update', "#$id " . $c['name'] . ($c['phone'] !== $phone ? ' · đổi số' : ''));
   out(['ok' => true] + customerCard($id, $u));
 }
@@ -506,6 +507,11 @@ case 'bill_create': {
   $u = mhRequireUser();
   $owner = mhIsOwner($u);
   $ref = preg_match('/^[A-Za-z0-9_-]{8,40}$/', (string)inp('client_ref', '')) ? (string)inp('client_ref') : null;
+  /* Khoá sổ từ đây tới lúc trả lời: hai máy cùng tính tiền một khách (hay một
+     hoá đơn gửi hai lần sát nhau) thì cái sau đợi rồi thấy cái trước — không
+     thì khách bị tính hai lần, khuyến mãi "mỗi khách một lần" dùng được hai. */
+  $pdo = db();
+  $pdo->beginTransaction();
   if ($ref !== null) mhBillLap($ref, $u);
   /* Hoá đơn quầy lưu trên máy lúc mất mạng, có mạng lại mới gửi: ngày giờ
      là lúc bấm thanh toán (offline_at), không phải lúc gửi — nhưng chỉ nhận
@@ -646,24 +652,15 @@ case 'bill_create': {
   }
 
   $truoc = $c ? pendingKeys($cid) : [];
-  $pdo = db();
-  $pdo->beginTransaction();
   $st = $pdo->prepare('INSERT INTO visits (customer_id, visit_date, visit_time, amount, subtotal, discount, disc_note, tip,
                                      pay_cash, pay_transfer, mdisc, mdisc_note, source, note, barber_id, created_at, created_by, client_ref, promo_id,
                                      steps, rating, feedback)
                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
-  try {
-    $st->execute([$cid, $date, $offAt ? date('H:i', $offAt) : ($date === mhToday() ? date('H:i') : ''), $q['total'], $q['subtotal'], $q['discount'],
-                 $ghiChuGiam, $tip, $cash, $ck, $q['mdisc'], $lyDo, $owner ? 'owner' : 'counter',
-                 mb_substr(trim((string)inp('note', '')), 0, 300), $bid, time(), $u['id'], $ref,
-                 $promo && $q['promo_used'] ? $promo['id'] : null,
-                 $buoc[0] ? json_encode($buoc[0], JSON_UNESCAPED_UNICODE) : '', $buoc[1], $buoc[2]]);
-  } catch (PDOException $e) {
-    /* Hai lần gửi của cùng một hoá đơn chạy sát nhau: cái kia vừa lưu xong. */
-    $pdo->rollBack();
-    if ($ref !== null) mhBillLap($ref, $u);
-    throw $e;
-  }
+  $st->execute([$cid, $date, $offAt ? date('H:i', $offAt) : ($date === mhToday() ? date('H:i') : ''), $q['total'], $q['subtotal'], $q['discount'],
+                $ghiChuGiam, $tip, $cash, $ck, $q['mdisc'], $lyDo, $owner ? 'owner' : 'counter',
+                mb_substr(trim((string)inp('note', '')), 0, 300), $bid, time(), $u['id'], $ref,
+                $promo && $q['promo_used'] ? $promo['id'] : null,
+                $buoc[0] ? json_encode($buoc[0], JSON_UNESCAPED_UNICODE) : '', $buoc[1], $buoc[2]]);
   $vid = (int)$pdo->lastInsertId();
   /* Chủ ghi bù hoá đơn ngày cũ: tiền đó không nằm trong két đang mở. */
   if ($date < mhToday() && !$offAt) $pdo->exec("UPDATE visits SET close_id = 0 WHERE id = $vid");
@@ -674,7 +671,6 @@ case 'bill_create': {
                    $q['lines'][$i]['net'], $l['unit'], $q['lines'][$i]['disc'], $q['lines'][$i]['mdisc'], $l['detail'],
                    $l['guest'], $l['barber_id'] !== null && $l['barber_id'] !== $bid ? $l['barber_id'] : null]);
   if ($ref !== null) mhTicketPaid($ref, $vid, $u['id']);
-  $pdo->commit();
   if ($offAt) mhAddFlag($vid, 'OFFLINE');
 
   if ($bk = (int)inp('booking_id', 0))
@@ -728,6 +724,7 @@ case 'ticket_save': {
   if (strlen($json) > 40000) out(['ok' => false, 'error' => 'Phiếu dài quá.'], 400);
   $m = inp('meta', []); $m = is_array($m) ? $m : [];
   $cid = (int)($m['customer_id'] ?? 0) ?: null;
+  db()->beginTransaction();
   if ($cid && !mhCustomerRow($cid)) $cid = null;
   $bid = (int)($m['barber_id'] ?? 0) ?: null;
   $nhan = mb_substr(trim((string)($m['label'] ?? '')), 0, 80);
@@ -762,6 +759,7 @@ case 'ticket_save': {
 case 'ticket_cancel': {
   $u = mhRequireUser();
   $ref = (string)inp('ref', '');
+  db()->beginTransaction();                 // máy khác đang tính tiền phiếu này thì đợi, đừng huỷ đè lên
   $st = db()->prepare('SELECT * FROM tickets WHERE ref = ?'); $st->execute([$ref]);
   $t = $st->fetch();
   if (!$t || $t['status'] !== 'open') out(['ok' => true]);
@@ -818,6 +816,7 @@ case 'visit_void': {
   $u = mhRequireOwner();
   $id = (int)inp('id', 0);
   $reason = trim((string)inp('reason', ''));
+  db()->beginTransaction();
   $st = db()->prepare('SELECT * FROM visits WHERE id = ?');
   $st->execute([$id]);
   $v = $st->fetch();
@@ -835,6 +834,7 @@ case 'visit_barber': {
   $u = mhRequireOwner();
   $id  = (int)inp('id', 0);
   $bid = (int)inp('barber_id', 0) ?: null;
+  db()->beginTransaction();
   $st = db()->prepare('SELECT * FROM visits WHERE id = ?');
   $st->execute([$id]);
   $v = $st->fetch();
@@ -926,6 +926,8 @@ case 'customer_merge': {
   $u = mhRequireOwner();
   $into = (int)inp('into', 0);
   $from = (int)inp('from', 0);
+  $pdo = db();
+  $pdo->beginTransaction();
   $a = mhCustomerRow($into); $b = mhCustomerRow($from);
   if (!$a || !$b) out(['ok' => false, 'error' => 'Không tìm thấy khách.'], 404);
   if ($into === $from) out(['ok' => false, 'error' => 'Không gộp một khách với chính họ.'], 400);
@@ -935,8 +937,6 @@ case 'customer_merge': {
   if ($st->fetchColumn())
     out(['ok' => false, 'error' => 'Khách "' . ($b['name'] ?: $b['phone']) . '" đang có phiếu mở ở Bán hàng — tính tiền hoặc huỷ phiếu đó rồi gộp.'], 409);
 
-  $pdo = db();
-  $pdo->exec('BEGIN IMMEDIATE');
   $pdo->prepare('UPDATE visits SET customer_id = ? WHERE customer_id = ?')->execute([$into, $from]);
   /* Lịch hẹn, phiếu cũ và quà sinh nhật đã trao cũng theo về thẻ giữ lại —
      thiếu cái cuối là một người nhận quà sinh nhật hai lần trong năm. */
@@ -972,8 +972,6 @@ case 'customer_merge': {
       ->execute([$ghi, $b['kv_code'], $b['name'], $into]);
   $pdo->prepare('DELETE FROM customers WHERE id = ?')->execute([$from]);
   mhAddAlias($b['phone'], $into);
-  $pdo->exec('COMMIT');
-
   mhAudit($u['id'], 'customer_merge', '#' . $from . ' ' . $b['name'] . ' (' . $b['phone'] . ') → #' . $into . ' ' . $a['name']);
   out(['ok' => true] + customerCard($into, $u));
 }
@@ -982,6 +980,7 @@ case 'customer_merge': {
 case 'alias_del': {
   $u = mhRequireOwner();
   $phone = mhPhone((string)inp('phone', ''));
+  db()->beginTransaction();
   $st = db()->prepare('SELECT customer_id FROM customer_aliases WHERE phone = ?');
   $st->execute([$phone]);
   $cid = (int)$st->fetchColumn();
@@ -1046,6 +1045,7 @@ case 'barbers_save': {
 case 'customer_birthday': {
   $u = mhRequireUser();
   $id = (int)inp('id', 0);
+  db()->beginTransaction();
   $c = mhCustomerRow($id);
   if (!$c) out(['ok' => false, 'error' => 'Không tìm thấy khách.'], 404);
   if (!mhIsOwner($u) && $c['birthday'] !== '')
@@ -1060,6 +1060,7 @@ case 'customer_birthday': {
 case 'birthday_give': {
   $u = mhRequireUser();
   $cid = (int)inp('customer_id', 0);
+  db()->beginTransaction();
   $c = mhCustomerRow($cid);
   if (!$c) out(['ok' => false, 'error' => 'Không tìm thấy khách.'], 404);
   $s = mhStats($cid)[$cid];
@@ -1087,6 +1088,7 @@ case 'reward_give': {
   $cid = (int)inp('customer_id', 0);
   $pid = (int)inp('program_id', 0);
   $seq = (int)inp('seq', -1);
+  db()->beginTransaction();
   $pending = pendingKeys($cid);
   $e = $pending["$pid|$seq"] ?? null;
   if (!$e) out(['ok' => false, 'error' => 'Phần quà này không còn chờ trao (có thể đã có người bấm rồi).'], 409);
@@ -1100,6 +1102,7 @@ case 'reward_give': {
 case 'reward_ungive': {
   $u = mhRequireOwner();
   $id = (int)inp('id', 0);
+  db()->beginTransaction();
   $st = db()->prepare('SELECT * FROM rewards_given WHERE id = ?');
   $st->execute([$id]);
   $g = $st->fetch();
@@ -1267,6 +1270,7 @@ case 'book_save': {
   $u = mhRequireUser();
   $id = (int)inp('id', 0);
   $cu = null;
+  db()->beginTransaction();                 // từ lúc xem thợ trống tới lúc ghi: máy khác không chen vào cùng giờ được
   if ($id) {
     $st = db()->prepare('SELECT * FROM bookings WHERE id = ?'); $st->execute([$id]);
     if (!($cu = $st->fetch())) out(['ok' => false, 'error' => 'Không tìm thấy lịch hẹn.'], 404);
@@ -1334,6 +1338,7 @@ case 'book_save': {
 case 'book_status': {
   $u = mhRequireUser();
   $id = (int)inp('id', 0);
+  db()->beginTransaction();
   $st = db()->prepare('SELECT * FROM bookings WHERE id = ?'); $st->execute([$id]);
   $b = $st->fetch();
   if (!$b) out(['ok' => false, 'error' => 'Không tìm thấy lịch hẹn.'], 404);
@@ -1369,8 +1374,9 @@ case 'book_off_add': {
   $st = db()->prepare("SELECT COUNT(*) FROM bookings WHERE barber_id = ? AND book_date = ? AND status IN ('booked','arrived')
                          AND start_min < ? AND start_min + dur > ?");
   $st->execute([$bid, $date, $b, $a]);
+  $dung = (int)$st->fetchColumn();          // lấy số xong mới ghi nhật ký: câu đọc còn mở mà ghi là dễ bị báo khoá
   mhAudit($u['id'], 'book_off', "thợ #$bid nghỉ $date $a-$b");
-  out(['ok' => true, 'clash' => (int)$st->fetchColumn()]);
+  out(['ok' => true, 'clash' => $dung]);
 }
 
 case 'book_off_del': {
@@ -1453,6 +1459,8 @@ case 'pub_book': {
   [$ds, $dur] = mhBookServices(inp('services', []), true);
   if (!$ds) out(['ok' => false, 'error' => 'Chọn dịch vụ.'], 400);
 
+  $pdo = db();
+  $pdo->beginTransaction();                 // hai người bấm cùng một giờ: người sau thấy giờ đã kín
   /* Mỗi số chỉ giữ một lịch chưa tới; hay bỏ hẹn thì gọi quán. */
   $st = db()->prepare("SELECT book_date, start_min FROM bookings WHERE phone = ? AND status = 'booked'
                          AND (book_date > ? OR (book_date = ? AND start_min + dur > ?)) LIMIT 1");
@@ -1466,11 +1474,9 @@ case 'pub_book': {
     out(['ok' => false, 'error' => 'Số này cần gọi điện cho quán để đặt lịch.'], 403);
 
   $bid = (int)inp('barber_id', 0) ?: null;
-  $pdo = db();
-  $pdo->exec('BEGIN IMMEDIATE');           // hai người bấm cùng một giờ: người sau thấy giờ đã kín
   $gio = null;
   foreach (mhSlots($date, $dur, $bid, true) as [$t, $trong]) if ($t === $start) $gio = $trong;
-  if (!$gio) { $pdo->exec('ROLLBACK'); out(['ok' => false, 'code' => 'taken', 'error' => 'Giờ này vừa có người đặt — chọn giờ khác nhé.'], 409); }
+  if (!$gio) out(['ok' => false, 'code' => 'taken', 'error' => 'Giờ này vừa có người đặt — chọn giờ khác nhé.'], 409);
   $tho = $bid ?: mhPickBarber(mhBusy($date), $gio);
   $c = mhFindByPhone($phone);
   $token = bin2hex(random_bytes(16));
@@ -1479,7 +1485,6 @@ case 'pub_book': {
       ->execute([$date, $start, $dur, $tho, $bid ? 0 : 1, $c ? (int)$c['id'] : null, $name, $phone,
                  json_encode($ds, JSON_UNESCAPED_UNICODE), mb_substr(trim((string)inp('note', '')), 0, 200),
                  hash('sha256', $token), $ip, time(), time()]);
-  $pdo->exec('COMMIT');
   $tenTho = array_column(mhBarbers(), 'name', 'id')[$tho] ?? '';
   out(['ok' => true, 'token' => $token, 'booking' => ['date' => $date, 'start' => $start, 'dur' => $dur, 'barber' => $tenTho,
                                                        'services' => array_column($ds, 'name'), 'name' => $name]]);
@@ -1494,8 +1499,10 @@ case 'pub_booking': {
   if (!$b) out(['ok' => false, 'error' => 'Không tìm thấy lịch hẹn.'], 404);
   $huy = false;
   if (inp('cancel')) {
-    if ($b['status'] !== 'booked') out(['ok' => false, 'error' => 'Lịch này không huỷ được nữa.'], 409);
-    db()->prepare("UPDATE bookings SET status = 'cancel', cancel_note = 'Khách tự huỷ', updated_at = ? WHERE id = ?")->execute([time(), $b['id']]);
+    /* Điều kiện nằm ngay trong câu ghi: quầy vừa bấm "Khách đến" thì không huỷ đè lên. */
+    $st = db()->prepare("UPDATE bookings SET status = 'cancel', cancel_note = 'Khách tự huỷ', updated_at = ? WHERE id = ? AND status = 'booked'");
+    $st->execute([time(), $b['id']]);
+    if (!$st->rowCount()) out(['ok' => false, 'error' => 'Lịch này không huỷ được nữa.'], 409);
     $b['status'] = 'cancel'; $huy = true;
   }
   out(['ok' => true, 'cancelled' => $huy, 'booking' => ['date' => $b['book_date'], 'start' => (int)$b['start_min'], 'dur' => (int)$b['dur'],
@@ -1769,6 +1776,7 @@ case 'program_toggle': {
 case 'program_del': {
   $u = mhRequireOwner();
   $id = (int)inp('id', 0);
+  db()->beginTransaction();
   $st = db()->prepare('SELECT COUNT(*) FROM rewards_given WHERE program_id = ?');
   $st->execute([$id]);
   if ((int)$st->fetchColumn() > 0) {
@@ -2158,6 +2166,7 @@ case 'payroll_adjust_add': {
   if (!preg_match('/^\d{4}-\d{2}$/', $m)) out(['ok' => false, 'error' => 'Tháng không đúng.'], 400);
   if (!in_array($bid, array_column(mhBarbers(), 'id'), true)) out(['ok' => false, 'error' => 'Không có thợ này.'], 400);
   $x = mhPayAdjInput();
+  db()->beginTransaction();
   mhPayClosedOr409($m);
   /* Khoản mới xuống cuối mục. */
   $st = db()->prepare('SELECT COALESCE(MAX(sort), 0) FROM payroll_adjust WHERE month = ? AND barber_id = ?');
@@ -2171,6 +2180,7 @@ case 'payroll_adjust_add': {
 /* Sửa một khoản: nội dung, số lượng, đơn giá, cộng/trừ, hằng tháng/1 lần, ghi chú. */
 case 'payroll_adjust_save': {
   $u = mhRequireOwner();
+  db()->beginTransaction();
   $st = db()->prepare('SELECT * FROM payroll_adjust WHERE id = ?'); $st->execute([(int)inp('id', 0)]);
   $a = $st->fetch();
   if (!$a) out(['ok' => false, 'error' => 'Không tìm thấy.'], 404);
@@ -2188,6 +2198,7 @@ case 'payroll_adjust_order': {
   mhRequireOwner();
   $ids = array_values(array_unique(array_map('intval', (array)inp('ids', []))));
   if (!$ids || count($ids) > 200) out(['ok' => false, 'error' => 'Không có khoản nào.'], 400);
+  db()->beginTransaction();
   $st = db()->prepare('SELECT id, month, barber_id, amount FROM payroll_adjust WHERE id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')');
   $st->execute($ids);
   $rows = $st->fetchAll();
@@ -2208,6 +2219,7 @@ case 'payroll_adjust_order': {
 
 case 'payroll_adjust_del': {
   $u = mhRequireOwner();
+  db()->beginTransaction();
   $st = db()->prepare('SELECT * FROM payroll_adjust WHERE id = ?'); $st->execute([(int)inp('id', 0)]);
   $a = $st->fetch();
   if (!$a) out(['ok' => false, 'error' => 'Không tìm thấy.'], 404);
@@ -2224,6 +2236,7 @@ case 'payroll_adjust_copy': {
   $u = mhRequireOwner();
   $m = (string)inp('month', ''); $bid = (int)inp('barber_id', 0);
   if (!preg_match('/^\d{4}-\d{2}$/', $m)) out(['ok' => false, 'error' => 'Tháng không đúng.'], 400);
+  db()->beginTransaction();
   mhPayClosedOr409($m);
   $n = 0; $coGoc = false;
   foreach ($bid ? [$bid] : array_column(mhBarbers(true), 'id') as $b) {
@@ -2248,6 +2261,7 @@ case 'payroll_kpi_save': {
   $m = (string)inp('month', ''); $bid = (int)inp('barber_id', 0);
   if (!preg_match('/^\d{4}-\d{2}$/', $m)) out(['ok' => false, 'error' => 'Tháng không đúng.'], 400);
   if (!in_array($bid, array_column(mhBarbers(), 'id'), true)) out(['ok' => false, 'error' => 'Không có thợ này.'], 400);
+  db()->beginTransaction();
   mhPayClosedOr409($m);
   $v = array_map(function ($k) { return max(0, (int)inp($k, 0)); }, ['cuts' => 'cuts', 'combo' => 'combo', 'chem' => 'chem', 'prod' => 'prod']);
   db()->prepare('INSERT OR REPLACE INTO payroll_kpi (month, barber_id, cuts, combo, chem, prod) VALUES (?,?,?,?,?,?)')
@@ -2278,6 +2292,7 @@ case 'cash_move_add': {
    bản, bỏ đi là biên bản không còn khớp với thứ người đếm đã thấy. */
 case 'cash_move_del': {
   $u = mhRequireOwner();
+  db()->beginTransaction();             // quầy đang chốt ca thì đợi — khoản đã vào biên bản là không bỏ được nữa
   $st = db()->prepare('SELECT * FROM cash_moves WHERE id = ?'); $st->execute([(int)inp('id', 0)]);
   $m = $st->fetch();
   if (!$m || $m['void_at'] !== null) out(['ok' => false, 'error' => 'Không tìm thấy.'], 404);
@@ -2445,6 +2460,7 @@ case 'clock_out': {
   if ($u['role'] === 'counter')
     out(['ok' => false, 'error' => 'Đây là tài khoản quầy chung — mỗi người chấm công trên điện thoại của mình.'], 403);
   [$w, $lat, $lng, $dist, $far] = mhCcGuard($u['id']);
+  db()->beginTransaction();
   $st = db()->prepare('SELECT * FROM attendance WHERE user_id = ? AND clock_out_at IS NULL');
   $st->execute([$u['id']]); $a = $st->fetch();
   if (!$a) out(['ok' => false, 'error' => 'Bạn chưa vào ca nên chưa ra được.'], 409);
@@ -2524,6 +2540,7 @@ case 'cc_save': {
   if ($ra !== null && $ra <= $vao) $ra += 86400;   // ra sau nửa đêm
   if ($ra !== null && $ra > time() + 300) out(['ok' => false, 'error' => 'Giờ ra chưa tới.'], 400);
   $note = mb_substr(trim((string)inp('note', '')), 0, 200);
+  db()->beginTransaction();             // bấm hai lần sát nhau: lần sau phải thấy ca lần trước vừa ghi, không thì công nhân đôi
   if ($id) {
     $st = db()->prepare('SELECT * FROM attendance WHERE id = ?'); $st->execute([$id]); $a = $st->fetch();
     if (!$a) out(['ok' => false, 'error' => 'Không tìm thấy ca này.'], 404);
@@ -2565,6 +2582,7 @@ case 'cc_save': {
 
 case 'cc_del': {
   $u = mhRequireOwner();
+  db()->beginTransaction();
   $st = db()->prepare('SELECT a.*, u.name FROM attendance a JOIN users u ON u.id = a.user_id WHERE a.id = ?');
   $st->execute([(int)inp('id', 0)]); $a = $st->fetch();
   if (!$a) out(['ok' => false, 'error' => 'Không tìm thấy ca này.'], 404);
@@ -2597,6 +2615,7 @@ case 'payroll_close': {
   $m = (string)inp('month', '');
   if (!preg_match('/^\d{4}-\d{2}$/', $m)) out(['ok' => false, 'error' => 'Tháng không đúng.'], 400);
   if ($m >= date('Y-m') && !inp('force')) out(['ok' => false, 'error' => 'Tháng này chưa hết — chỉ chốt tháng đã qua.'], 400);
+  db()->beginTransaction();             // không ai sửa lương, hoá đơn giữa lúc cộng và lúc chụp
   mhPayClosedOr409($m);                 // máy khác vừa chốt rồi: đừng chụp đè lên bảng đã trả
   $d = mhPayroll($m);
   db()->prepare('INSERT OR REPLACE INTO payroll_closed (month, data, closed_at, closed_by) VALUES (?,?,?,?)')
@@ -2656,6 +2675,8 @@ case 'user_save': {
     out(['ok' => false, 'error' => 'Tên đăng nhập 3–30 ký tự, chỉ chữ thường không dấu, số và . _ -'], 400);
   if ($pass !== '' && mb_strlen($pass) < MH_MIN_PASSWORD)
     out(['ok' => false, 'error' => 'Mật khẩu phải từ ' . MH_MIN_PASSWORD . ' ký tự.'], 400);
+  $bam = $pass !== '' ? mhMakePass($pass) : '';      // băm hơi lâu: làm trước khi khoá sổ
+  db()->beginTransaction();
   $st = db()->prepare('SELECT id FROM users WHERE username = ? AND id <> ?');
   $st->execute([$user, $id]);
   if ($st->fetch()) out(['ok' => false, 'error' => 'Tên đăng nhập này đã có người dùng.'], 409);
@@ -2672,7 +2693,7 @@ case 'user_save': {
       if ($cu['role'] !== $role || (int)$cu['barber_id'] !== $bid) db()->prepare('DELETE FROM sessions WHERE user_id = ?')->execute([$id]);
     }
     if ($pass !== '') {
-      db()->prepare('UPDATE users SET pass_hash = ? WHERE id = ?')->execute([mhMakePass($pass), $id]);
+      db()->prepare('UPDATE users SET pass_hash = ? WHERE id = ?')->execute([$bam, $id]);
       /* Đổi mật khẩu quầy thường là vì người cũ nghỉ — đá mọi máy đang
          đăng nhập ra luôn. */
       db()->prepare('DELETE FROM sessions WHERE user_id = ?' . ($id === $u['id'] ? ' AND token_hash <> ?' : ''))
@@ -2682,7 +2703,7 @@ case 'user_save': {
   } else {
     if ($pass === '') out(['ok' => false, 'error' => 'Đặt mật khẩu cho tài khoản mới.'], 400);
     db()->prepare('INSERT INTO users (name, username, pass_hash, role, barber_id, active, created_at) VALUES (?,?,?,?,?,?,?)')
-        ->execute([$name, $user, mhMakePass($pass), $role, $bid ?: null, $active, time()]);
+        ->execute([$name, $user, $bam, $role, $bid ?: null, $active, time()]);
     $id = (int)db()->lastInsertId();
   }
   mhAudit($u['id'], 'user_save', "#$id $user · $role" . ($bid ? " thợ #$bid" : '') . ($pass !== '' ? ' · đặt mật khẩu' : ''));
@@ -2783,6 +2804,7 @@ case 'task_save': {
 
 case 'task_del': {
   $u = mhRequireUser();
+  db()->beginTransaction();
   $st = db()->prepare('SELECT * FROM tasks WHERE id = ?'); $st->execute([(int)inp('id', 0)]);
   $t = $st->fetch();
   if (!$t) out(['ok' => false, 'error' => 'Không tìm thấy việc này.'], 404);
@@ -2791,10 +2813,11 @@ case 'task_del': {
   $anh = $st->fetchAll(PDO::FETCH_COLUMN);
   if (!mhIsOwner($u) && ($t['created_by'] !== $u['id'] || $t['repeat'] !== 'once' || $anh))
     out(['ok' => false, 'error' => 'Bạn chỉ xoá được việc mình thêm và chưa ai làm.'], 403);
-  foreach ($anh as $a) if ($a !== '' && ($f = mhPhotoPath($a))) @unlink($f);
   db()->prepare('DELETE FROM task_done WHERE task_id = ?')->execute([$t['id']]);
   db()->prepare('DELETE FROM tasks WHERE id = ?')->execute([$t['id']]);
   mhAudit($u['id'], 'task_del', '#' . $t['id'] . ' ' . $t['title']);
+  db()->commit();
+  foreach ($anh as $a) if ($a !== '' && ($f = mhPhotoPath($a))) @unlink($f);   // xoá ảnh sau khi sổ đã ghi xong
   out(['ok' => true, 'tasks' => mhTasksToday($u)]);
 }
 
@@ -2897,6 +2920,7 @@ case 'notice_del': {
 case 'notice_read': {
   $u = mhRequireUser();
   $id = (int)inp('id', 0);
+  db()->beginTransaction();
   $st = db()->prepare('SELECT id FROM notices WHERE id = ?'); $st->execute([$id]);
   if (!$st->fetchColumn()) out(['ok' => false, 'error' => 'Thông báo này không còn.'], 404);
   db()->prepare('INSERT OR IGNORE INTO notice_reads (notice_id, user_id, read_at) VALUES (?,?,?)')->execute([$id, $u['id'], time()]);
