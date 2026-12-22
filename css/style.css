@@ -702,9 +702,10 @@ details.card>summary::-webkit-details-marker{display:none}
 .tixbar{display:flex;flex-wrap:wrap;gap:8px;align-items:stretch;margin:0 0 12px}
 .tixlbl{flex:none;align-self:center;font-size:12.5px;color:var(--tx2);font-weight:600;margin-right:2px}
 .tix{flex:none;display:flex;flex-direction:column;align-items:flex-start;gap:1px;text-align:left;
-     padding:8px 12px;border-radius:12px;border:1px solid var(--line);background:var(--bg2);min-width:120px;max-width:220px}
+     padding:8px 12px;border-radius:12px;border:1px solid var(--line);background:var(--bg2);min-width:120px;max-width:min(280px,100%)}
 .tix b{font-size:14px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tix span{font-size:12px;color:var(--tx2);white-space:nowrap}
+.tix > span{max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .tix.on{border:2px solid var(--acc);background:rgba(214,165,74,.10);padding:7px 11px}
 .tix.new{cursor:default}
 .tix.add{border-style:dashed;color:var(--acc)}
@@ -862,3 +863,53 @@ details.card>summary::-webkit-details-marker{display:none}
 .tbl.sheet td .badge{white-space:nowrap}
 .tbl.sheet tr.subgrp .dragh{margin-right:2px}
 .tbl.sheet tr.subgrp.dragging td{background:rgba(214,165,74,.18)}
+
+/* ---------- tiện tay: nút giảm nhanh, khoản hay ghi, nhắc chép lương ---------- */
+.mdgoi,.mvgoi{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.pline{flex-wrap:wrap}
+.pline .mdgoi,.pline .mdrow{flex:1 1 100%;margin-top:-3px}
+.pline.md{padding-left:8px;padding-right:8px;margin:0 -8px;border-radius:8px}
+.mvgoi{margin:0 0 10px}
+.mdgoi .chip.xs,.mvgoi .chip.xs{padding:5px 10px;font-size:12.5px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.mdgoi .chip.md b{color:var(--warn);font-weight:700}
+.paychep{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.paychep .btn{flex:none}
+.secadd{font-size:12.5px;font-weight:600;padding:0 4px;margin-left:8px;color:var(--tx3)}
+.secadd:hover{color:var(--acc)}
+tr.sec .secadd{color:var(--acc)}
+.dashket{margin-bottom:12px}
+.dashket .kx{text-align:left;padding:0;color:inherit}
+/* Vạch chạy đầu trang khi máy chủ trả lời chậm. */
+.busy{position:fixed;left:0;right:0;top:0;height:3px;z-index:95;overflow:hidden;background:rgba(214,165,74,.18)}
+.busy::before{content:"";position:absolute;inset:0;width:38%;background:var(--acc);animation:busy 1s ease-in-out infinite}
+.busy[hidden]{display:none}
+@keyframes busy{from{transform:translateX(-100%)}to{transform:translateX(265%)}}
+@media (prefers-reduced-motion:reduce){.busy::before{width:100%;animation:none}}
+
+/* Bảng lương trên điện thoại: mỗi khoản một dòng "tên … tiền", số lượng × đơn
+   giá xuống dòng nhỏ, ghi chú xuống dưới — khỏi vuốt ngang mới thấy tiền. */
+.mq{display:none}
+@media (max-width:640px){
+  .mq{display:block;font-size:12.5px;font-weight:400;color:var(--tx3);white-space:normal;margin-top:1px}
+  .tbl.sheet,.tbl.sheet tbody,.paysum,.paysum tbody{display:block}
+  .tbl.sheet thead,.paysum thead{display:none}
+  .tbl.sheet tr,.paysum tr{display:flex;flex-wrap:wrap;align-items:center;border-bottom:1px solid var(--line)}
+  .tbl.xl.sheet td,.tbl.xl.paysum td{border:0;padding:8px}
+  .tbl.sheet td:empty,.tbl.sheet td:nth-child(3):nth-last-child(4),.tbl.sheet td:nth-child(4):nth-last-child(3){display:none}
+  .tbl.sheet td[colspan]{flex:1 1 0;min-width:0;white-space:normal}
+  .tbl.sheet td:nth-child(2):not(.r),.tbl.sheet tr.adjrow td:nth-child(2){flex:1 1 0;min-width:0;white-space:normal}
+  .tbl.sheet td.stt{flex:0 0 40px;width:40px;display:block}
+  .tbl.sheet td.pnote{flex:1 1 100%;max-width:none;padding:0 8px 8px 48px;margin-top:-4px}
+  .tbl.sheet tr.ingrp td.pnote{padding-left:58px}
+  .tbl.sheet tr.gap{border-bottom:0;height:14px}
+  .tbl.xl.sheet tr.tot td,.tbl.xl.paysum tr.tot td,.tbl.xl.sheet tr.net td,.tbl.sheet tr.subgrp td{background:none;border:0}
+  .tbl.xl tr.tot{background:rgba(214,165,74,.06)}
+  .tbl.xl.sheet tr.net{background:rgba(214,165,74,.16)}
+  .tbl.sheet tr.subgrp{border-top:2px solid rgba(214,165,74,.5)}
+  .tbl.sheet tr.adjedit td{flex:1 1 100%}
+  .paysum td{display:none}
+  .paysum td:first-child,.paysum td:nth-child(8){display:block}
+  .paysum td:first-child{flex:1 1 0;min-width:0;white-space:normal}
+  .adjform .grid2 .flabel{display:flex;flex-direction:column;justify-content:flex-end}
+  .card .tblwrap .tbl:not(.xl) th,.card .tblwrap .tbl:not(.xl) td{padding-left:7px;padding-right:7px}
+}

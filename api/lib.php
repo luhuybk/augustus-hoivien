@@ -74,6 +74,18 @@ const MH_KINDS = [
 
 /* ---------------- kết nối ---------------- */
 
+/* Lấy xong một dòng thì đóng câu đọc ngay. Để ngỏ là SQLite vẫn giữ "ảnh
+   chụp" cũ của CSDL; máy khác ghi xen vào một cái thì câu ghi kế tiếp của
+   mình bị từ chối "database is locked" tức thì, chờ bao lâu cũng không qua
+   (đo thử: hai máy bấm cùng lúc hỏng 6–8% số lệnh). Vì vậy KHÔNG đọc nhiều
+   dòng bằng while (fetch()) — dùng fetchAll(). */
+class MhStmt extends PDOStatement {
+  #[\ReturnTypeWillChange]
+  public function fetch(...$a) { $r = parent::fetch(...$a); $this->closeCursor(); return $r; }
+  #[\ReturnTypeWillChange]
+  public function fetchColumn(...$a) { $r = parent::fetchColumn(...$a); $this->closeCursor(); return $r; }
+}
+
 function db(): PDO {
   static $pdo = null;
   if ($pdo) return $pdo;
@@ -93,6 +105,7 @@ function db(): PDO {
     $pdo = new PDO('sqlite:' . $DB_FILE, null, null, [
       PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
       PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+      PDO::ATTR_STATEMENT_CLASS    => [MhStmt::class],
     ]);
   } catch (Throwable $e) {
     mhFail('Không mở được cơ sở dữ liệu ở ' . $dir . ': ' . $e->getMessage(), 503);
@@ -410,6 +423,12 @@ function mhMask(string $phone): string {
   return substr($phone, 0, 3) . '***' . substr($phone, -4);
 }
 
+/* Quầy (tài khoản dùng chung) chỉ thấy số điện thoại đã che giữa. */
+function mhCheSdt(array $bills, array $u): array {
+  if (!mhIsOwner($u)) foreach ($bills as &$b) $b['customer_phone'] = mhMask((string)$b['customer_phone']);
+  return $bills;
+}
+
 /* Bỏ dấu để tìm tên — SQLite LIKE không hiểu "Đức" với "duc". */
 function mhFold(string $s): string {
   $s = mb_strtolower(trim($s));
@@ -478,12 +497,16 @@ function mhCurrentUser(): ?array {
      Authorization — lúc đó đọc token app gửi kèm trong thân yêu cầu. */
   if (!preg_match('/Bearer\s+([0-9a-f]{64})/i', $auth, $m)
       && !preg_match('/^([0-9a-f]{64})$/i', (string)($GLOBALS['req']['_t'] ?? ''), $m)) return null;
-  $st = db()->prepare('SELECT u.*, s.token_hash FROM sessions s JOIN users u ON u.id = s.user_id
+  $st = db()->prepare('SELECT u.*, s.token_hash, s.last_seen AS phien_luc FROM sessions s JOIN users u ON u.id = s.user_id
                         WHERE s.token_hash = ? AND u.active = 1');
   $st->execute([hash('sha256', $m[1])]);
   $row = $st->fetch();
   if (!$row) return null;
-  db()->prepare('UPDATE sessions SET last_seen = ? WHERE token_hash = ?')->execute([time(), $row['token_hash']]);
+  /* "Dùng lần cuối" chính xác tới phút là đủ — ghi ở MỌI lệnh thì chỉ mở một
+     màn hình thôi cũng phải xếp hàng chờ quyền ghi. */
+  if (time() - (int)$row['phien_luc'] >= 60)
+    db()->prepare('UPDATE sessions SET last_seen = ? WHERE token_hash = ?')->execute([time(), $row['token_hash']]);
+  unset($row['phien_luc']);
   $row['id'] = (int)$row['id'];
   $row['barber_id'] = $row['barber_id'] !== null ? (int)$row['barber_id'] : null;
   return $row;
@@ -1051,7 +1074,7 @@ function mhQuote(array $lines, int $tierPct, string $tierName, ?array $promo, ?a
     return $ra;
   };
   $eligIdx = array_keys(array_filter($lines, function ($l) {
-    return (int)$l['svc']['discountable'] === 1 && empty($l['mdisc']);
+    return (int)$l['svc']['discountable'] === 1 && empty($l['mdisc']) && empty($l['nodisc']);
   }));
   /* Giảm theo hạng là quyền của khách chính — bạn đi cùng không được. */
   $hangIdx = array_values(array_filter($eligIdx, function ($i) use ($lines) { return empty($lines[$i]['guest']); }));
@@ -1096,6 +1119,36 @@ function mhQuote(array $lines, int $tierPct, string $tierName, ?array $promo, ?a
   }
   $ra['total'] = $ra['subtotal'] - $ra['discount'];
   return $ra;
+}
+
+/* Mức giảm tay quầy bấm đi bấm lại trong 30 ngày qua (cùng món, cùng số tiền,
+   cùng lý do) — màn Bán hàng hiện thành nút, khỏi gõ lại một câu cho từng
+   khách. Chỉ đếm hoá đơn còn đúng giá niêm yết: chủ đổi giá thì mức cũ biến
+   mất ngay, không ai lỡ tay giảm chồng lên giá mới. */
+function mhMdiscQuick(): array {
+  $st = db()->prepare("SELECT i.service_id AS sid, i.mdisc AS amt, v.mdisc_note AS note, COUNT(*) AS n, MAX(v.id) AS moi
+                         FROM visit_items i JOIN visits v ON v.id = i.visit_id JOIN services s ON s.id = i.service_id
+                        WHERE i.mdisc >= 1000 AND i.qty = 1 AND i.list_price = s.price AND v.mdisc_note <> ''
+                          AND v.void_at IS NULL AND v.visit_date >= ?
+                        GROUP BY i.service_id, i.mdisc, lower(trim(v.mdisc_note))
+                       HAVING n >= 3 ORDER BY n DESC LIMIT 40");
+  $st->execute([date('Y-m-d', strtotime('-30 days'))]);
+  $ra = []; $dem = [];
+  foreach ($st->fetchAll() as $r) {
+    $sid = (int)$r['sid'];
+    if (($dem[$sid] = ($dem[$sid] ?? 0) + 1) > 3) continue;
+    $ra[] = ['sid' => $sid, 'amt' => (int)$r['amt'], 'note' => trim((string)$r['note'])];
+  }
+  return $ra;
+}
+
+/* Khoản ngoài luồng hay ghi nhất 30 ngày qua (mua nước đá…) — nút bấm điền sẵn ở màn Két. */
+function mhMoveQuick(): array {
+  $st = db()->prepare("SELECT amount, note, COUNT(*) AS n, MAX(id) AS moi FROM cash_moves
+                        WHERE void_at IS NULL AND kind = 'move' AND move_date >= ?
+                        GROUP BY amount, lower(trim(note)) HAVING n >= 3 ORDER BY n DESC LIMIT 5");
+  $st->execute([date('Y-m-d', strtotime('-30 days'))]);
+  return array_map(function ($r) { return ['amount' => (int)$r['amount'], 'note' => trim((string)$r['note'])]; }, $st->fetchAll());
 }
 
 /* Khuyến mãi đang chạy hôm nay. */
@@ -1378,6 +1431,56 @@ function mhPayAdjInput(): array {
 function mhPayClosedOr409(string $m): void {
   $st = db()->prepare('SELECT 1 FROM payroll_closed WHERE month = ?'); $st->execute([$m]);
   if ($st->fetchColumn()) out(['ok' => false, 'error' => 'Tháng này đã chốt lương — mở lại rồi mới sửa.'], 409);
+}
+
+/* Khoản "hằng tháng" của tháng gần nhất trước đó mà tháng $m chưa có.
+   Trả [tháng gốc | null, các khoản còn thiếu]. So từng khoản một: cùng tên +
+   cùng nhóm trước, rồi mới tới cùng tên (chủ vừa đổi nhóm ở tháng này), và
+   mỗi khoản đang có chỉ khớp một lần — hai khoản trùng tên khác nhóm thì chép
+   đủ cả hai, bấm chép hai lần cũng không nhân đôi. */
+function mhPayRecurMissing(string $m, int $bid): array {
+  $st = db()->prepare('SELECT MAX(month) FROM payroll_adjust WHERE barber_id = ? AND recurring = 1 AND month < ?');
+  $st->execute([$bid, $m]);
+  $tu = $st->fetchColumn();
+  if (!$tu) return [null, []];
+  $lay = function (string $dk, array $args): array {
+    $st = db()->prepare("SELECT * FROM payroll_adjust WHERE $dk ORDER BY sort, id"); $st->execute($args); return $st->fetchAll();
+  };
+  $goc = $lay('barber_id = ? AND recurring = 1 AND month = ?', [$bid, $tu]);
+  $co  = $lay('barber_id = ? AND month = ?', [$bid, $m]);
+  $ten = fn($a) => ((int)$a['amount'] > 0 ? '+' : '-') . mb_strtolower(trim($a['label']));
+  foreach ([fn($a) => $ten($a) . '|' . mb_strtolower(trim($a['grp'])), $ten] as $khoa)
+    foreach ($goc as $i => $g)
+      foreach ($co as $k => $c)
+        if ($khoa($g) === $khoa($c)) { unset($goc[$i], $co[$k]); break; }
+  return [(string)$tu, array_values($goc)];
+}
+
+/* Bảng lương đang mở, kèm những gì màn Lương cần để đỡ gõ và đỡ sót:
+   - chep: thợ nào tháng này CHƯA có khoản hằng tháng nào (chép rồi mà chủ cố ý
+     xoá bớt một khoản thì thôi, không nhắc lại);
+   - bao_sai: báo sai hoá đơn của tháng chưa xử lý — nhầm thợ là sai tiền công;
+   - goi_y: các khoản đã từng ghi, khoản mới nhất trước — chọn tên là điền số. */
+function mhPayOut(string $m): array {
+  $co = db()->prepare('SELECT DISTINCT barber_id FROM payroll_adjust WHERE month = ? AND recurring = 1');
+  $co->execute([$m]);
+  $co = array_map('intval', $co->fetchAll(PDO::FETCH_COLUMN));
+  $chep = [];
+  foreach (mhBarbers(true) as $b) {
+    if (in_array($b['id'], $co, true)) continue;
+    [$tu, $ds] = mhPayRecurMissing($m, $b['id']);
+    if ($ds) $chep[] = ['id' => $b['id'], 'name' => $b['name'], 'tu' => $tu, 'n' => count($ds)];
+  }
+  $bs = db()->prepare("SELECT COUNT(*) FROM bill_reports WHERE status = 'open' AND report_date LIKE ?");
+  $bs->execute([$m . '-%']);
+  $goi = db()->query("SELECT label, grp, amount, qty, rate, recurring, MAX(id) AS moi FROM payroll_adjust
+                       GROUP BY lower(trim(label)), amount > 0 ORDER BY moi DESC LIMIT 60")->fetchAll();
+  return ['ok' => true, 'closed' => null] + mhPayroll($m)
+       + ['chep' => $chep, 'bao_sai' => (int)$bs->fetchColumn(),
+          'goi_y' => array_map(function ($a) {
+            return ['label' => trim((string)$a['label']), 'grp' => (string)$a['grp'], 'sign' => (int)$a['amount'] > 0 ? 1 : -1,
+                    'qty' => (int)$a['qty'], 'rate' => (int)$a['rate'] ?: abs((int)$a['amount']), 'recurring' => (int)$a['recurring']];
+          }, $goi)];
 }
 
 /* ---------------- chấm công (mã 6 số như bên gym) ---------------- */
@@ -2032,7 +2135,8 @@ function mhNotices(array $u): array {
   $docRoi = [];
   foreach (db()->query('SELECT r.notice_id, r.user_id, r.read_at, u.name FROM notice_reads r JOIN users u ON u.id = r.user_id')->fetchAll() as $r)
     $docRoi[(int)$r['notice_id']][(int)$r['user_id']] = ['name' => $r['name'], 'at' => date('d/m H:i', (int)$r['read_at'])];
-  $nv = $owner ? db()->query("SELECT id, name FROM users WHERE active = 1 AND role <> 'owner' ORDER BY name")->fetchAll() : [];
+  /* Tài khoản nhân viên chỉ để chấm công, không mở được bảng tin — đừng kể là "chưa đọc". */
+  $nv = $owner ? db()->query("SELECT id, name FROM users WHERE active = 1 AND role IN ('counter', 'barber') ORDER BY name")->fetchAll() : [];
   $ra = [];
   foreach ($rows as $n) {
     $id = (int)$n['id'];
@@ -2125,6 +2229,17 @@ function mhStepsCheck(array $cfg, $in, $rating, string $fb, bool $nghiem) {
   return [$ra, $diem, $diem !== null ? mb_substr(trim($fb), 0, 500) : ''];
 }
 
+/* Hoá đơn này đã lưu rồi — mạng chậm nên máy quầy gửi lại: trả về chính nó,
+   không tạo cái thứ hai. Chưa có thì trả về để lưu mới. */
+function mhBillLap(string $ref, array $u): void {
+  $st = db()->prepare('SELECT id FROM visits WHERE client_ref = ?'); $st->execute([$ref]);
+  if (!($vid = (int)$st->fetchColumn())) return;
+  mhTicketPaid($ref, $vid, $u['id']);
+  $bill = mhVisitList('v.id = ?', [$vid], 1)[0];
+  if (!mhIsOwner($u)) $bill['customer_phone'] = mhMask((string)$bill['customer_phone']);
+  out(['ok' => true, 'bill' => $bill, 'new_rewards' => [], 'pending' => 0, 'repeat' => true]);
+}
+
 /* ---------------- phiếu khách đang trong tiệm ---------------- */
 
 function mhTicketPaid(string $ref, int $vid, int $uid): void {
@@ -2141,7 +2256,15 @@ function mhTicketRow(array $t, bool $state = true): array {
          'label' => $t['label'], 'summary' => $t['summary'], 'total' => (int)$t['total'],
          'closed_at' => $t['closed_at'] !== null ? (int)$t['closed_at'] : null, 'closed_by' => $t['closed_name'] ?? null,
          'cancel_note' => $t['cancel_note']];
-  if ($state) $ra['state'] = json_decode($t['state'], true) ?: new stdClass();
+  /* Giữ {} là {}: đọc thành mảng PHP thì {} rỗng trả về máy quầy thành [], và
+     mọi bước phục vụ tick vào một cái [] đều mất lúc gửi — phiếu làm đủ mà
+     vẫn báo "chưa đánh dấu". Phiếu lưu từ bản cũ thì sửa luôn ở đây. */
+  if ($state) {
+    $x = json_decode($t['state']);
+    if (!$x instanceof stdClass) $x = new stdClass();
+    foreach (['steps', 'gBarber'] as $k) if (isset($x->$k) && is_array($x->$k)) $x->$k = (object)$x->$k;
+    $ra['state'] = $x;
+  }
   return $ra;
 }
 
