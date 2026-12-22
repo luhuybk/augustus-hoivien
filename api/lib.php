@@ -86,6 +86,29 @@ class MhStmt extends PDOStatement {
   public function fetchColumn(...$a) { $r = parent::fetchColumn(...$a); $this->closeCursor(); return $r; }
 }
 
+/* Khoá sổ. Lệnh nào ĐỌC để quyết định rồi mới GHI (khoản này chốt chưa, giờ
+   này còn trống không, khách đã dùng khuyến mãi chưa…) thì gọi
+   db()->beginTransaction() TRƯỚC câu đọc đầu tiên. Không khoá thì máy khác
+   chen được vào giữa lúc đọc và lúc ghi: không báo lỗi gì mà sổ sai — chép
+   lương hằng tháng bị đôi, một giờ hai khách, bỏ khoản chi đúng lúc chốt két
+   làm biên bản lệch với sổ.
+
+   - Xin quyền ghi ngay từ đầu (BEGIN IMMEDIATE); máy tới sau đợi, tối đa 5 giây.
+   - Không cần tự đóng: out() trả "ok" là ghi vào sổ, trả lỗi là bỏ hết phần
+     đang ghi dở. Vì vậy đừng làm việc chậm (băm mật khẩu, gửi thư, ghi ảnh)
+     sau khi đã khoá. */
+class MhKho extends PDO {
+  private static $mo = null;                     // kho đang khoá sổ
+  public function beginTransaction(): bool { $this->exec('BEGIN IMMEDIATE'); self::$mo = $this; return true; }
+  public function commit(): bool   { $this->exec('COMMIT'); self::$mo = null; return true; }
+  public function rollBack(): bool { self::$mo = null; $this->exec('ROLLBACK'); return true; }
+  public static function dong(bool $ghi): void {
+    if (!self::$mo) return;
+    if ($ghi) { self::$mo->commit(); return; }
+    try { self::$mo->rollBack(); } catch (Throwable $e) {}
+  }
+}
+
 function db(): PDO {
   static $pdo = null;
   if ($pdo) return $pdo;
@@ -102,7 +125,7 @@ function db(): PDO {
     @file_put_contents($dir . '/.htaccess', "Require all denied\nOrder allow,deny\nDeny from all\n");
 
   try {
-    $pdo = new PDO('sqlite:' . $DB_FILE, null, null, [
+    $pdo = new MhKho('sqlite:' . $DB_FILE, null, null, [
       PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
       PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
       PDO::ATTR_STATEMENT_CLASS    => [MhStmt::class],
