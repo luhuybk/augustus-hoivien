@@ -76,6 +76,16 @@ const head = (title, back, extra) => `<div class="head">
   ${back ? `<button class="back" data-act="back" aria-label="Quay lại">‹</button>` : ''}
   <h2 class="grow">${title}</h2>${extra || ''}</div>`;
 
+/* Khung báo khi một màn không tải được — nói lý do, có nút thử lại. */
+const khungLoi = (msg, back) => `<div class="wrap" style="max-width:520px">
+  <div class="card" style="text-align:center;padding:28px 18px;margin-top:8vh">
+    <div style="font-size:34px;line-height:1">📡</div>
+    <h3 style="margin:10px 0 6px">Chưa mở được màn này</h3>
+    <p class="dim" style="margin:0 0 16px">${esc(msg)}</p>
+    <button class="btn pri" data-act="reload">↻ Thử lại</button>
+    ${back ? '<button class="btn" data-act="back" style="margin-top:8px">‹ Quay lại</button>' : ''}
+  </div></div>`;
+
 const kindName = k => k === 'any' ? 'Mọi lượt ghé' : ((App.kinds || {})[k] || k);
 
 /* Đặc quyền lưu dạng chữ, mỗi dòng một điều — tách ra thành danh sách.
@@ -149,6 +159,8 @@ const diemTxt = n => n == null ? '—' : String(n).replace('.', ',');
 const phutTu = t => { const p = Math.max(0, Math.floor((Date.now() / 1000 - t) / 60)); return p < 60 ? p + "'" : Math.floor(p / 60) + 'g' + String(p % 60).padStart(2, '0'); };
 
 const Views = {
+
+  loi(msg, back){ return khungLoi(msg, back); },
 
   login(shop){
     return `<div class="login">
@@ -475,14 +487,14 @@ const Views = {
                  <datalist id="pn${s.id}">${dsTen.map(x => `<option value="${esc(x.name)}">${x.price ? tien(x.price) : ''}</option>`).join('')}</datalist>` : ''}
           <div class="sub num">${s.price ? tien(s.price) : `<input class="inp pprice" data-pprice="${i}" data-money inputmode="numeric" placeholder="Nhập giá" value="${soTien(l.price)}">`}
             <span id="pdisc${i}" style="color:var(--${l.mdOpen ? 'warn' : 'ok'})">${r.disc ? ' · −' + tienGon(r.disc) : ''}</span>
-            ${l.mdOpen ? '' : `<button class="link mdbtn" data-act="posMd" data-i="${i}">+ giảm thêm</button>`}</div>
-          ${l.mdOpen ? `<div class="mdrow"><span>⚠ Giảm thêm</span>
-            <input class="inp mini" id="posMd${i}" data-pmd="${i}" data-money inputmode="numeric" placeholder="số tiền" value="${soTien(l.mdisc)}">
-            <button class="link bad" data-act="posMd" data-i="${i}" title="Bỏ giảm thêm">✕</button>
-            <span class="dim">món này không giảm theo hạng nữa</span></div>` : ''}</div>
+            ${l.mdOpen ? '' : `<button class="link mdbtn" data-act="posMd" data-i="${i}">+ giảm thêm</button>`}</div></div>
         <div class="qty"><button data-act="posQty" data-i="${i}" data-d="-1" aria-label="Bớt">−</button><b class="num">${l.qty}</b>
           <button data-act="posQty" data-i="${i}" data-d="1" aria-label="Thêm">+</button></div>
         <b class="num" id="pnet${i}" style="min-width:76px;text-align:right">${r.net != null ? tien(r.net) : ''}</b>
+        ${l.mdOpen ? `<div class="mdrow"><span>⚠ Giảm thêm</span>
+            <input class="inp mini" id="posMd${i}" data-pmd="${i}" data-money inputmode="numeric" placeholder="số tiền" value="${App.mdKhong(l) ? '0' : soTien(l.mdisc)}">
+            <button class="link bad" data-act="posMd" data-i="${i}" title="Bỏ giảm thêm" aria-label="Bỏ giảm thêm">✕</button>
+            <span class="dim" id="pmdh${i}">${this.mdHint(l)}</span></div>` : this.mdGoi(l, i, r, data)}
       </div>`;
     };
     /* Khách dẫn bạn đi cùng: mỗi người một nhóm món, bấm tên nhóm để chọn
@@ -515,7 +527,7 @@ const Views = {
             <div class="change num" id="posCkPart">${tien(Math.max(0, tongTra - st.cashPartN))}</div></div></div>` : '';
 
     return `<div class="wrap poswrap">
-      ${head('Bán hàng', false, owner ? `<input type="date" id="posDate" class="inp" style="width:auto;padding:8px" value="${esc(st.date || App.today)}" max="${esc(App.today)}" title="Chủ quán ghi bù ngày cũ được">` : '')}
+      ${head('Bán hàng', false, owner ? `<input type="date" id="posDate" class="inp" style="width:auto;padding:8px" value="${esc(st.ngayBu || App.today)}" max="${esc(App.today)}" title="Chủ quán ghi bù ngày cũ được">` : '')}
       <div id="qbar">${this.queueBar(App.queue, App.qOpen)}</div>
       ${this.noticeBar()}
       <div id="ketbar">${this.ketBanner()}</div>
@@ -548,7 +560,7 @@ const Views = {
           <div class="sum">
             <div class="row"><span class="grow">Tổng tiền hàng</span><span class="num" id="posSub">${tien(q.subtotal)}</span></div>
             <div class="row" id="posDiscRow" style="color:var(--ok)${q.discount - q.mdisc ? '' : ';display:none'}"><span class="grow" id="posDiscNote">Giảm · ${esc(q.note)}</span><span class="num" id="posDiscAmt">−${tien(q.discount - q.mdisc)}</span></div>
-            ${st.lines.some(l => l.mdOpen) ? `<div class="row" style="color:var(--warn)"><span class="grow">⚠ Giảm thêm tay</span><span class="num" id="posMdAmt">−${tien(q.mdisc)}</span></div>
+            ${st.lines.some(l => l.mdOpen && !App.mdKhong(l)) ? `<div class="row" style="color:var(--warn)"><span class="grow">⚠ Giảm thêm tay</span><span class="num" id="posMdAmt">−${tien(q.mdisc)}</span></div>
               <input class="inp mdreason" id="posMdReason" placeholder="Lý do giảm thêm (bắt buộc) — chủ xem lại lúc chốt ca" value="${esc(st.mdReason || '')}">` : ''}
             <div class="row"><span class="grow">Tip cho thợ <span class="dim">(trả thợ ngay trong ngày)</span></span>
               <input class="inp mini" id="posTip" data-money inputmode="numeric" value="${soTien(st.tip)}" placeholder="0"></div>
@@ -571,6 +583,18 @@ const Views = {
         </div>
       </div></div>
     </div>`;
+  },
+
+  mdHint(l){ return App.mdKhong(l) ? 'giữ nguyên giá, không giảm gì' : 'không giảm theo hạng nữa'; },
+
+  /* Nút giảm nhanh dưới một món: mức giảm + lý do quầy hay dùng nhất 30 ngày
+     qua (máy chủ đếm), và "Không giảm" khi món đang được giảm theo hạng. */
+  mdGoi(l, i, r, data){
+    const goi = (data.mdisc_quick || []).filter(x => x.sid === l.sid);
+    const nut = goi.map(x => `<button class="chip xs md" data-act="posMdQ" data-i="${i}" data-v="${x.amt * l.qty}" data-r="${esc(x.note)}"
+        title="Giảm ${tien(x.amt * l.qty)} — ${esc(x.note)}"><b>−${tienGon(x.amt * l.qty)}</b> ${esc(x.note)}</button>`);
+    if (r.disc) nut.push(`<button class="chip xs" data-act="posMdQ" data-i="${i}" data-v="0" title="Giữ nguyên giá món này, không giảm theo hạng / khuyến mãi">Không giảm</button>`);
+    return nut.length ? `<div class="mdgoi">${nut.join('')}</div>` : '';
   },
 
   /* Còn thiếu gì thì nút Thanh toán mờ, và nói rõ thiếu gì. */
@@ -660,10 +684,10 @@ const Views = {
     const thoTen = id => ((App.posData.barbers || []).find(b => b.id === id) || {}).name || '';
     const chip = t => {
       const xong = cfg.filter(s => (t.steps || {})[s.id]).length;
-      const cu = t.date && t.date < App.today;
+      const luc = t.ngayBu || App.iso(new Date(t.opened_at * 1000)), cu = luc < App.today;
       return `<button class="tix${t === cur ? ' on' : ''}" data-act="tixGo" data-ref="${esc(t.ref)}">
         <b>${esc(App.tixLabel(t))}</b>
-        <span>${t.barber ? '✂︎ ' + esc(thoTen(t.barber)) + ' · ' : ''}<span class="num"${cu ? ' style="color:var(--warn)"' : ''}>${cu ? 'từ ' + ngayNgan(t.date) : '⏱ ' + phutTu(t.opened_at)}</span>${cfg.length ? ` · ${xong === cfg.length ? '✓' : '☐'} ${xong}/${cfg.length}` : ''}${t.total ? ' · ' + tienGon(t.total) : ''}</span>
+        <span>${t.barber ? '✂︎ ' + esc(thoTen(t.barber)) + ' · ' : ''}<span class="num"${cu ? ' style="color:var(--warn)"' : ''}>${t.ngayBu ? 'ghi ngày ' + ngayNgan(luc) : cu ? 'từ ' + ngayNgan(luc) : '⏱ ' + phutTu(t.opened_at)}</span>${cfg.length ? ` · ${xong === cfg.length ? '✓' : '☐'} ${xong}/${cfg.length}` : ''}${t.total ? ' · ' + tienGon(t.total) : ''}</span>
       </button>`;
     };
     const all = (cur && !cur.done ? [cur] : []).concat(ds).filter(t => App.tixHas(t) || t === cur).sort((a, b) => a.opened_at - b.opened_at);
@@ -703,7 +727,7 @@ const Views = {
     if (!cfg || !cfg.on || !cfg.steps.length) return '';
     const sv = data.services || [];
     if (!st.lines.some(l => (sv.find(x => x.id === l.sid) || {}).kind !== 'product')) return '';
-    if (API.isOwner() && st.date && st.date < App.today) return '';
+    if (API.isOwner() && st.ngayBu && st.ngayBu < App.today) return '';
     for (const s of cfg.steps){
       const x = (st.steps || {})[s.id];
       if (!x) return 'Phục vụ: chưa đánh dấu "' + s.name + '".';
@@ -1418,7 +1442,7 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
     if (k.tips_out) d.bills.filter(v => v.tip > 0).forEach(v => tip.set(v.barber_name || '— chưa ghi thợ', (tip.get(v.barber_name || '— chưa ghi thợ') || 0) + v.tip));
     const ck = d.bills.filter(v => v.pay_transfer > 0);
     const KIND = {move: '', rut: '💵 Chủ rút', dc: '✏️ Chỉnh đầu ca'};
-    const loai = ui.mvKind || 'chi';
+    const loai = ui.mvKind || 'chi', mv = ui.mv || {};
     return `<div class="wrap ketwrap">
       ${head('Két & giao ca', false, `<button class="chip" data-act="reload">↻</button>`)}
       ${nh ? `<div class="ketca ok"><div class="grow"><b>🔓 ${esc(nh.shift_name)} · ${esc(nh.who)}</b>
@@ -1458,10 +1482,12 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
               <button data-act="ketMvKind" data-v="thu" class="${loai === 'thu' ? 'on' : ''}">+ Thu vào</button>
               ${owner ? `<button data-act="ketMvKind" data-v="rut" class="${loai === 'rut' ? 'on' : ''}">💵 Chủ rút</button>` : ''}
             </div>
+            ${loai !== 'rut' && (d.quick || []).length ? `<div class="mvgoi"><span class="dim">Hay ghi:</span>${d.quick.map(x =>
+              `<button class="chip xs" data-act="ketMvQ" data-v="${x.amount}" data-n="${esc(x.note)}">${x.amount < 0 ? '−' : '+'}${tienGon(Math.abs(x.amount))} · ${esc(x.note)}</button>`).join('')}</div>` : ''}
             <form id="ketMvForm" class="moveform ketmv" autocomplete="off">
-              <input class="inp" name="amount" data-money inputmode="numeric" placeholder="Số tiền" required>
-              <input class="inp" name="note" placeholder="${loai === 'chi' ? 'Chi cho việc gì (mua đá, ship…)' : loai === 'thu' ? 'Tiền ở đâu ra (chủ bỏ tiền lẻ…)' : 'Ghi chú (không bắt buộc)'}" ${loai === 'rut' ? '' : 'required'}>
-              <button class="btn sm" type="submit">${loai === 'rut' ? 'Rút' : 'Ghi'}</button></form>
+              <input class="inp" name="amount" data-money inputmode="numeric" placeholder="Số tiền" value="${soTien(String(mv.amount || '').replace(/\D/g, ''))}" required>
+              <input class="inp" name="note" value="${esc(mv.note || '')}" placeholder="${loai === 'chi' ? 'Chi cho việc gì (mua đá, ship…)' : loai === 'thu' ? 'Tiền ở đâu ra (chủ bỏ tiền lẻ…)' : 'Ghi chú (không bắt buộc)'}" ${loai === 'rut' ? '' : 'required'}>
+              <button class="btn sm${mv.amount && (mv.note || loai === 'rut') ? ' pri' : ''}" type="submit">${loai === 'rut' ? 'Rút' : 'Ghi'}</button></form>
             ${loai === 'rut' ? '<p class="dim" style="margin:6px 0 0">Rút bớt tiền giữa ca — két phải có giảm theo, người chốt ca không bị tính thiếu.</p>' : ''}
             ${d.moves.length ? `<div class="kdong" style="margin-top:10px">${d.moves.map(m => `<div class="kd"><span>${KIND[m.kind] ? '<b>' + KIND[m.kind] + '</b> · ' : ''}${esc(m.note)}
                 <span class="dim">· ${esc(m.time)}${m.by ? ' · ' + esc(m.by) : ''}</span></span>
@@ -1728,6 +1754,9 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
     const thangNay = d.month === (App.today || '').slice(0, 7);
     const t = dong.find(x => x.id === ui.open);
     const tong = k => dong.reduce((a, x) => a + this.payParts(x)[k], 0);
+    /* Điện thoại không đủ chỗ cho 9 cột: gom I–V vào một dòng nhỏ dưới tên. */
+    const dong5 = (p, hd) => [hd + ' HĐ', 'cứng ' + tienGon(p.base), 'công ' + tienGon(p.wage), p.comm ? 'hoa hồng ' + tienGon(p.comm) : '',
+      p.plus ? 'thưởng +' + tienGon(p.plus) : '', p.minus ? 'trừ −' + tienGon(p.minus) : ''].filter(Boolean).join(' · ');
     return `<div class="wrap paywrap">
       ${head('Lương thợ', false, `<input type="month" id="payMonth" class="inp" style="width:auto;padding:8px" value="${esc(d.month)}" max="${esc((App.today || '').slice(0, 7))}">`)}
       ${khoa ? `<div class="card row" style="border-color:var(--ok);padding:12px 16px"><div class="grow">🔒 <b>Đã chốt</b> ${new Date(d.closed.at * 1000).toLocaleString('vi-VN')}${d.closed.by ? ' · ' + esc(d.closed.by) : ''}
@@ -1736,19 +1765,23 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
         : `<p class="note">Tạm tính theo mức tiền công đang đặt ở Thiết lập → Dịch vụ${thangNay ? ' · tháng chưa hết, số còn tăng' : ''}.
             Tip đã trả thợ trong ngày nên không cộng vào lương.</p>`}
       ${d.no_barber ? `<p class="note" style="color:var(--warn)">${d.no_barber} hoá đơn trong tháng chưa ghi thợ — không tính vào lương ai. Sửa ở Sổ ngày.</p>` : ''}
+      ${!khoa && d.bao_sai ? `<button class="note dashlink" data-act="tab" data-id="bills" style="color:var(--warn)">📣 Tháng này còn ${d.bao_sai} báo sai hoá đơn chưa xử lý — nhầm thợ thì tiền công cũng sai. Bấm để xem ›</button>` : ''}
+      ${!khoa && (d.chep || []).length ? `<div class="note paychep"><span class="grow">↻ Tháng này chưa có khoản hằng tháng: ${d.chep.map(x =>
+          `<b>${esc(x.name)}</b> ${x.n} khoản`).join(' · ')} <span class="dim">(theo tháng ${[...new Set(d.chep.map(x => x.tu.slice(5) + '/' + x.tu.slice(0, 4)))].map(esc).join(', ')})</span></span>
+        <button class="btn sm pri" data-act="payCopy" data-id="0">Chép ${d.chep.length > 1 ? 'cho tất cả' : 'sang tháng này'}</button></div>` : ''}
       <div class="ptabs">
         <button class="${!t ? 'on' : ''}" data-act="payOpen" data-id="0">📊 Tổng hợp</button>
         ${dong.map(x => `<button class="${t && t.id === x.id ? 'on' : ''}" data-act="payOpen" data-id="${x.id}">✂︎ ${esc(x.name)}<small>${tienGon(x.total)}</small></button>`).join('')}
       </div>
-      ${t ? this.payBarber(t, khoa) : `<div class="tblwrap"><table class="tbl xl">
+      ${t ? this.payBarber(t, khoa) : `<div class="tblwrap"><table class="tbl xl paysum">
         <thead><tr><th>Thợ</th><th class="r">Hoá đơn</th><th class="r">I. Lương cứng</th><th class="r">II. Tiền công</th>
           <th class="r">III. Hoa hồng</th><th class="r">IV. Phụ cấp · thưởng</th><th class="r">V. Trừ</th><th class="r">Thực nhận</th><th>KPI</th></tr></thead>
         <tbody>${dong.map(x => { const p = this.payParts(x); return `<tr data-act="payOpen" data-id="${x.id}">
-          <td><b>${esc(x.name)}</b>${x.active ? '' : ' <span class="dim">(nghỉ)</span>'}</td><td class="r num">${x.bills}</td>
+          <td><b>${esc(x.name)}</b>${x.active ? '' : ' <span class="dim">(nghỉ)</span>'}<span class="mq">${dong5(p, x.bills)}</span></td><td class="r num">${x.bills}</td>
           <td class="r num">${tien(p.base)}</td><td class="r num">${tien(p.wage)}</td><td class="r num">${tien(p.comm)}</td>
           <td class="r num">${tien(p.plus)}</td><td class="r num bad">${p.minus ? '−' + tien(p.minus) : ''}</td>
           <td class="r num"><b>${tien(x.total)}</b></td><td>${this.kpiDots(x)}</td></tr>`; }).join('')}
-          <tr class="tot"><td>Tổng quỹ lương</td><td class="r num">${dong.reduce((a, x) => a + x.bills, 0)}</td>
+          <tr class="tot"><td>Tổng quỹ lương<span class="mq">${dong5({base: tong('base'), wage: tong('wage'), comm: tong('comm'), plus: tong('plus'), minus: tong('minus')}, dong.reduce((a, x) => a + x.bills, 0))}</span></td><td class="r num">${dong.reduce((a, x) => a + x.bills, 0)}</td>
             <td class="r num">${tien(tong('base'))}</td><td class="r num">${tien(tong('wage'))}</td><td class="r num">${tien(tong('comm'))}</td>
             <td class="r num">${tien(tong('plus'))}</td><td class="r num bad">${tong('minus') ? '−' + tien(tong('minus')) : ''}</td>
             <td class="r num"><b>${tien(dong.reduce((a, x) => a + x.total, 0))}</b></td><td></td></tr></tbody></table></div>
@@ -1756,7 +1789,9 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
       <div class="row" style="margin-top:14px;gap:8px">
         ${khoa ? '' : `<button class="btn sm pri" data-act="payClose">🔒 Chốt lương tháng ${esc(d.month.slice(5))}/${esc(d.month.slice(0, 4))}</button>`}
         <button class="btn sm" data-act="payPrint">🖨 In ${t ? 'phiếu lương ' + esc(t.name) : 'bảng tổng hợp'}</button>
+        ${!t && dong.length ? '<button class="btn sm" data-act="payPrintAll">🖨 In phiếu từng thợ</button>' : ''}
       </div>
+      ${khoa || !t ? '' : this.payLists(d)}
     </div>`;
   },
 
@@ -1767,12 +1802,13 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
     return {base: t.base, wage: t.wage, comm: t.comm, plus, minus};
   },
 
-  /* Ô nhập của một khoản cộng / trừ — dùng chung cho Thêm và Sửa. */
-  /* Gợi ý nhóm: nhóm hay dùng + nhóm đã có trong bảng lương tháng này. */
-  payGrpList(){
+  /* Gợi ý khi gõ: nhóm hay dùng + nhóm đã có tháng này; nội dung đã từng ghi
+     (chọn đúng tên cũ thì ô tiền tự điền theo lần gần nhất). */
+  payLists(d){
     const co = new Set(['Phụ cấp', 'Thưởng', 'Bonus', 'Ứng lương', 'Nợ', 'Bảo hiểm']);
-    ((App.data.payroll || {}).rows || []).forEach(t => (t.adjust || []).forEach(a => a.grp && co.add(a.grp)));
-    return `<datalist id="payGrpList">${[...co].map(g => `<option value="${esc(g)}">`).join('')}</datalist>`;
+    (d.rows || []).forEach(t => (t.adjust || []).forEach(a => a.grp && co.add(a.grp)));
+    return `<datalist id="payGrpList">${[...co].map(g => `<option value="${esc(g)}">`).join('')}</datalist>
+      <datalist id="payLblList">${(d.goi_y || []).map(x => `<option value="${esc(x.label)}">${x.sign < 0 ? '−' : ''}${tien(x.qty * x.rate)}${x.grp ? ' · ' + esc(x.grp) : ''}</option>`).join('')}</datalist>`;
   },
 
   /* Khoản IV / V gom theo nhóm: nhóm xếp theo khoản đứng đầu của nhóm,
@@ -1786,13 +1822,14 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
     return ra;
   },
 
+  /* Ô nhập của một khoản cộng / trừ — dùng chung cho Thêm và Sửa. Khoản mới
+     thì giữ mục + nhóm của khoản vừa thêm (App.pay.moi). */
   payAdjFields(a){
-    a = a || {amount: 1, qty: 1, recurring: 0};
-    const tru = a.amount < 0;
+    a = a || Object.assign({qty: 1, recurring: 0}, App.pay && App.pay.moi);
+    const tru = a.amount < 0 || a.sign < 0;
     return `<select class="inp" name="sign"><option value="1"${tru ? '' : ' selected'}>IV · Cộng (phụ cấp, thưởng, bonus)</option><option value="-1"${tru ? ' selected' : ''}>V · Trừ (nợ, ứng, bảo hiểm)</option></select>
       <div class="grid2" style="gap:8px"><label class="flabel">Nhóm <span class="dim">(gom các khoản cùng loại)</span><input class="inp" name="grp" list="payGrpList" placeholder="vd. Phụ cấp" value="${esc(a.grp || '')}" maxlength="40"></label>
-        <label class="flabel">Nội dung<input class="inp" name="label" placeholder="vd. Tiền xăng, Giặt khăn" value="${esc(a.label || '')}" maxlength="120" required></label></div>
-      ${this.payGrpList()}
+        <label class="flabel">Nội dung<input class="inp" name="label" list="payLblList" placeholder="vd. Tiền xăng, Giặt khăn" value="${esc(a.label || '')}" maxlength="120" required></label></div>
       <div class="grid2" style="gap:8px"><label class="flabel">Số lượng<input class="inp" name="qty" inputmode="numeric" value="${a.qty || 1}"></label>
         <label class="flabel">Đơn giá / số tiền<input class="inp" name="rate" data-money inputmode="numeric" placeholder="vd. 500.000" value="${a.rate || a.amount ? soTien(a.rate || Math.abs(a.amount)) : ''}" required></label></div>
       <select class="inp" name="recurring"><option value="0"${a.recurring ? '' : ' selected'}>Một lần — chỉ tháng này</option><option value="1"${a.recurring ? ' selected' : ''}>Hằng tháng — tháng sau chép lại được</option></select>
@@ -1806,7 +1843,9 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
     const sua = !khoa && App.pay ? App.pay.edit : null;
     /* Mỗi mục cách mục trên một dòng trống — nhìn tách bạch như file Excel. */
     const gap = '<tr class="gap"><td colspan="6"></td></tr>';
-    const sec = (so, ten) => `${so === 'I' ? '' : gap}<tr class="sec"><td colspan="6">${so}. ${ten}</td></tr>`;
+    const themVao = (dau, g) => khoa ? '' : `<button class="link secadd" data-act="payAddIn" data-s="${dau}" data-g="${esc(g)}" title="Thêm khoản vào ${g ? 'nhóm ' + esc(g) : 'mục này'}">+ thêm</button>`;
+    const sec = (so, ten, dau) => `${so === 'I' ? '' : gap}<tr class="sec"><td colspan="6">${so}. ${ten}${dau ? themVao(dau, '') : ''}</td></tr>`;
+    const keo = !khoa && !sua;          // đang mở khung sửa thì không kéo: khoản đang sửa không nằm trong bảng
     const cong = (ten, v, am) => `<tr class="tot"><td colspan="4">${ten}</td><td class="r num">${am && v ? '−' : ''}${tien(v)}</td><td></td></tr>`;
     const trong = '<tr><td colspan="6" class="dim">Chưa có.</td></tr>';
     const congTien = t.rows.filter(r => !r.comm_pct), hh = t.rows.filter(r => r.comm_pct);
@@ -1814,7 +1853,7 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
     const adj = (all, am) => { let so = 0; return this.payGroups(all).map(({g, ds}) => {
       const tong = ds.reduce((x, a) => x + Math.abs(a.amount), 0);
       const nhieuNhom = this.payGroups(all).length > 1;
-      const dau = g ? `<tr class="subgrp" data-sec="${am ? 'V' : 'IV'}" data-g="${esc(g)}"><td class="stt">${!khoa && nhieuNhom && ds[0].grp ? '<span class="dragh" title="Giữ và kéo để đổi chỗ cả nhóm">⠿</span>' : ''}</td><td colspan="3">${esc(g)} <span class="dim">· ${ds.length} khoản</span></td><td class="r num${am ? ' bad' : ''}">${am ? '−' : ''}${tien(tong)}</td><td></td></tr>` : '';
+      const dau = g ? `<tr class="subgrp" data-sec="${am ? 'V' : 'IV'}" data-g="${esc(g)}"><td class="stt">${keo && nhieuNhom && ds[0].grp ? '<span class="dragh" title="Giữ và kéo để đổi chỗ cả nhóm">⠿</span>' : ''}</td><td colspan="3">${esc(g)} <span class="dim">· ${ds.length} khoản</span>${ds[0].grp ? themVao(am ? -1 : 1, ds[0].grp) : ''}</td><td class="r num${am ? ' bad' : ''}">${am ? '−' : ''}${tien(tong)}</td><td></td></tr>` : '';
       return dau + ds.map((a, k) => { const i = so++; return sua === a.id
       ? `<tr class="adjedit"><td colspan="6"><form class="payAdjEdit adjform" data-id="${a.id}" autocomplete="off">
           <b>Sửa khoản ${i + 1}</b>${this.payAdjFields(a)}
@@ -1822,10 +1861,10 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
             <button type="button" class="btn sm" data-act="payAdjEditOff">Thôi</button>
             <button class="btn sm pri grow" type="submit">Lưu</button></div></form></td></tr>`
       : `<tr class="adjrow${g ? ' ingrp' : ''}" data-sec="${am ? 'V' : 'IV'}" data-grp="${esc(a.grp || '')}" data-id="${a.id}">
-      <td class="stt">${!khoa && ds.length > 1 ? '<span class="dragh" title="Giữ và kéo để đổi chỗ trong nhóm">⠿</span>' : ''}<span class="sttn">${i + 1}</span></td>
+      <td class="stt">${keo && ds.length > 1 ? '<span class="dragh" title="Giữ và kéo để đổi chỗ trong nhóm">⠿</span>' : ''}<span class="sttn">${i + 1}</span></td>
       <td>${!khoa ? `<span class="adjlbl" data-act="payAdjEdit" data-id="${a.id}" title="Bấm để sửa / xoá">${esc(a.label)}</span>` : esc(a.label)}
         <span class="badge${a.recurring ? '' : ' mot'}">${a.recurring ? 'hằng tháng' : '1 lần'}</span>
-        ${!khoa ? `<button class="adjpen" data-act="payAdjEdit" data-id="${a.id}" title="Sửa / xoá" aria-label="Sửa ${esc(a.label)}">✎</button>` : ''}</td>
+        ${!khoa ? `<button class="adjpen" data-act="payAdjEdit" data-id="${a.id}" title="Sửa / xoá" aria-label="Sửa ${esc(a.label)}">✎</button>` : ''}${(a.qty || 1) > 1 ? `<span class="mq">${a.qty} × ${tien(a.rate)}</span>` : ''}</td>
       <td class="r num">${a.qty || 1}</td><td class="r num">${tien(a.rate || Math.abs(a.amount))}</td>
       <td class="r num${am ? ' bad' : ''}">${am ? '−' : ''}${tien(Math.abs(a.amount))}</td>
       <td class="pnote">${esc(a.note || '')}</td></tr>`; }).join(''); }).join(''); };
@@ -1835,19 +1874,19 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
         ${sec('I', 'Lương cứng')}
         <tr><td class="stt">1</td><td>Lương cứng tháng</td><td class="r num">1</td><td class="r num">${tien(t.base)}</td><td class="r num">${tien(t.base)}</td><td></td></tr>
         ${sec('II', 'Tiền công dịch vụ (theo lượt)')}
-        ${congTien.map((r, i) => `<tr><td class="stt">${i + 1}</td><td>${esc(r.name)}</td><td class="r num">${r.qty}</td>
+        ${congTien.map((r, i) => `<tr><td class="stt">${i + 1}</td><td>${esc(r.name)}<span class="mq">${r.qty} × ${r.rate ? tien(r.rate) : 'chưa đặt giá'}</span></td><td class="r num">${r.qty}</td>
           <td class="r num">${r.rate ? tien(r.rate) : '<span class="dim">chưa đặt</span>'}</td><td class="r num">${r.wage ? tien(r.wage) : ''}</td><td></td></tr>`).join('')
           || '<tr><td colspan="6" class="dim">Chưa có lượt nào.</td></tr>'}
         ${cong('Cộng II', p.wage)}
         ${sec('III', 'Hoa hồng hoá chất · sản phẩm (% doanh số)')}
-        ${hh.map((r, i) => `<tr><td class="stt">${i + 1}</td><td>${esc(r.name)}</td><td class="r num">${tien(r.sales)}</td>
+        ${hh.map((r, i) => `<tr><td class="stt">${i + 1}</td><td>${esc(r.name)}<span class="mq">${r.comm_pct}% của ${tien(r.sales)}</span></td><td class="r num">${tien(r.sales)}</td>
           <td class="r num">${r.comm_pct}%</td><td class="r num">${tien(r.comm)}</td><td></td></tr>`).join('')
           || '<tr><td colspan="6" class="dim">Chưa bán hoá chất / sản phẩm nào.</td></tr>'}
         ${cong('Cộng III', p.comm)}
-        ${sec('IV', 'Phụ cấp · thưởng · bonus')}
+        ${sec('IV', 'Phụ cấp · thưởng · bonus', 1)}
         ${adj(t.adjust.filter(a => a.amount > 0), false) || trong}
         ${cong('Cộng IV', p.plus)}
-        ${sec('V', 'Khoản trừ — nợ · ứng · bảo hiểm')}
+        ${sec('V', 'Khoản trừ — nợ · ứng · bảo hiểm', -1)}
         ${adj(t.adjust.filter(a => a.amount < 0), true) || trong}
         ${cong('Cộng V', p.minus, true)}
         ${gap}<tr class="net"><td colspan="4">THỰC NHẬN = I + II + III + IV − V</td><td class="r num">${tien(t.total)}</td><td></td></tr>
@@ -1861,6 +1900,14 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
         <h3 style="margin:2px 2px 10px">Bảng lương ${esc(t.name)} — tháng ${esc(App.data.payroll.month.slice(5))}/${esc(App.data.payroll.month.slice(0, 4))}</h3>
         ${this.paySheet(t, khoa)}
       </div><div>
+      ${khoa ? '' : `<div class="card"><h3>➕ Thêm khoản cộng / trừ</h3>
+        <form id="payAdjForm" class="adjform" data-barber="${t.id}" autocomplete="off">
+          ${this.payAdjFields(null)}
+          <div class="dim" id="payGoiY" hidden></div>
+          <button class="btn sm pri" type="submit">Thêm vào bảng</button>
+        </form>
+        <button class="btn sm" data-act="payCopy" data-id="${t.id}" style="margin-top:10px">↻ Chép các khoản hằng tháng từ tháng trước</button>
+      </div>`}
       <div class="card"><h3>🎯 KPI ${t.kpi && t.kpi.from && t.kpi.from !== App.data.payroll.month ? `<span class="dim" style="font-weight:400">(KPI tháng ${esc(t.kpi.from.slice(5))}/${esc(t.kpi.from.slice(0, 4))})</span>` : ''}</h3>
         <form id="kpiForm" data-barber="${t.id}">
           ${kpi.map(x => {
@@ -1876,13 +1923,6 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
           }).join('')}
           ${khoa ? '' : '<button class="btn sm" type="submit" style="margin-top:8px">Lưu KPI</button>'}
         </form></div>
-      ${khoa ? '' : `<div class="card"><h3>➕ Thêm khoản cộng / trừ</h3>
-        <form id="payAdjForm" class="adjform" data-barber="${t.id}" autocomplete="off">
-          ${this.payAdjFields(null)}
-          <button class="btn sm pri" type="submit">Thêm vào bảng</button>
-        </form>
-        <button class="btn sm" data-act="payCopy" data-id="${t.id}" style="margin-top:10px">↻ Chép các khoản hằng tháng từ tháng trước</button>
-      </div>`}
     </div></div>`;
   },
 
@@ -2442,6 +2482,9 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
         return a.length ? `<div class="dashalerts">${a.map(([act, id, ic, txt, warn]) =>
           `<button class="note dashlink${warn ? ' warn' : ''}" data-act="${act}"${id ? ` data-id="${id}"` : ''}><span class="ic">${ic}</span><span class="grow">${txt}</span><span class="go">›</span></button>`).join('')}</div>` : '';
       })()}
+      ${d.ket ? `<div class="ketca dashket${d.ket.received ? ' ok' : ''}"><button class="grow kx" data-act="tab" data-id="ket"><b>💵 Két phải có ${tien(d.ket.expected)}</b>
+          <div class="dim">${d.ket.received ? `${esc(d.ket.received.shift_name)} đang do ${esc(d.ket.received.who)} giữ — chốt ca xong mới rút` : `chưa rút: ${d.ket.bills} hoá đơn${d.ket.transfer ? ' · chuyển khoản ' + tien(d.ket.transfer) : ''}`}</div></button>
+        ${d.ket.received ? '<button class="btn sm" data-act="tab" data-id="ket">Mở Két ›</button>' : '<button class="btn pri sm" data-act="ketMo" data-m="rut">Rút két cuối ngày</button>'}</div>` : ''}
       <div class="stats">
         <div class="stat"><div class="n">${tienGon(d.today.amount)}</div><div class="l">doanh thu hôm nay · ${d.today.visits} HĐ</div></div>
         <div class="stat"><div class="n">${tienGon(d.month.amount)}</div><div class="l">doanh thu tháng này · ${d.month.visits} HĐ

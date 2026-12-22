@@ -129,6 +129,8 @@ async function datLich(){
     const r = await call('pub_book', {date: S.date, start: S.start, services: S.sv, barber_id: S.barber,
                                       name: S.name, phone: S.phone, note: S.note, website: $('#fWeb').value});
     luuMa(r.token, r.booking);
+    /* Đặt xong: giờ đó đã hết trống, và nút phải bấm lại được nếu khách "Đặt lịch khác". */
+    Object.assign(S, {busy: false, start: null, slots: null});
     location.hash = 'c=' + r.token;
   }catch(e){
     S.busy = false; S.err = e.message;
@@ -192,6 +194,7 @@ function route(){
   const c = new URLSearchParams(location.hash.slice(1)).get('c');
   if (c) return xemLich(c, false);
   veTrang();
+  if (S.slots === null) taiGio();       // vừa đặt xong rồi bấm lùi lại: hỏi lại giờ trống
 }
 
 (async () => {

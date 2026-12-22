@@ -72,6 +72,8 @@ const App = {
     document.addEventListener('input',  e => this.onInput(e));
     document.addEventListener('change', e => this.onChange(e));
     document.addEventListener('keydown', e => this.onKey(e));
+    /* Ô tiền vừa được điền sẵn theo khoản cũ: bấm vào là bôi đen, gõ số mới đè lên chứ không nối đuôi. */
+    document.addEventListener('focusin', e => { const t = e.target; if (t.name === 'rate' && t.form && t.form.dataset.goi) t.select(); });
     document.addEventListener('pointerdown', e => { const h = e.target.closest && e.target.closest('.dragh'); if (h) this.payDrag(e, h); });
     /* Kéo cửa sổ hẹp lại / rộng ra thì đổi giữa chia đôi và một cột. */
     let rz;
@@ -89,7 +91,7 @@ const App = {
     });
     this._wasWide = this.wide();
     if (API.token){
-      try{ this.applyMe(await API.call('me')); await this.badgeRefresh(true); }
+      try{ this.applyMe(await API.call('me')); this.badgeRefresh(true); }
       catch(e){ /* hết phiên thì API.call đã dọn token; lỗi mạng thì vẫn thử vẽ */ }
     }
     this.queueLoad();
@@ -105,17 +107,38 @@ const App = {
     if ('serviceWorker' in navigator && location.protocol === 'https:')
       navigator.serviceWorker.register('sw.js').catch(() => {});
     this.queueFlush();
-    /* Máy quầy mở cả ngày: vài phút hỏi một lần có thông báo / việc mới không. */
+    /* Máy quầy mở cả ngày: vài phút hỏi một lần có thông báo / việc mới không.
+       Mở lại app sau một lúc cất đi cũng hỏi — sang ngày mới thì biết ngay. */
     setInterval(() => { if (!document.hidden) this.badgeRefresh(true); }, 3 * 60 * 1000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) this.badgeRefresh(); });
     this.go(this.homeTab());
   },
 
   homeTab(){ return API.isOwner() ? 'dash' : API.isBarber() ? 'bsched' : API.isStaff() ? 'cc' : 'pos'; },
 
   applyMe(r){
-    this.kinds = r.kinds; this.shop = r.shop; this.today = r.today; this.undoMinutes = r.undo_minutes;
+    this.kinds = r.kinds; this.shop = r.shop; this.undoMinutes = r.undo_minutes;
+    this.setToday(r.today); this._coMe = true;
     if (r.tier_disc !== undefined) this.tierDisc = r.tier_disc;
     API.save(API.token, r.user);
+  },
+
+  /* Ngày hôm nay theo máy chủ. Máy quầy để mở qua đêm không ai tải lại
+     trang, nên câu trả lời nào có ngày cũng đi qua đây: sang ngày mới thì các
+     màn đang đứng ở "hôm nay" dời theo, không ghi nhầm vào hôm qua. */
+  setToday(d){
+    const cu = this.today;
+    if (!d || d === cu) return;
+    this.today = d;
+    if (!cu) return;
+    if (this.sched.date === cu && !this.sched.form) Object.assign(this.sched, {date: d, sel: 0});
+    if (this.bills.preset && this.bills.from) this.billsPreset(this.bills.preset);
+    if (this.ccUi.month === cu.slice(0, 7)) this.ccUi.month = d.slice(0, 7);
+    if (this.svcMonth === cu.slice(0, 7)) this.svcMonth = d.slice(0, 7);
+    const o = document.activeElement, dangGo = o && /^(INPUT|TEXTAREA|SELECT)$/.test(o.tagName);
+    if (dangGo) return;
+    if (this.cur.name === 'pos'){ if (this.pos && !this.pos.done) this.drawPos(); }
+    else if (['dash', 'day', 'bills', 'sched', 'bsched', 'ket', 'cc'].includes(this.cur.name)) this.render();
   },
 
   /* ---------------- điều hướng ---------------- */
@@ -154,6 +177,7 @@ const App = {
     this._bAt = Date.now();
     let r;
     try{ r = await API.call('board_count'); }catch(e){ return; }
+    this.setToday(r.today);
     const cu = this.badge.notices;
     this.badge = {notices: r.notices, tasks: r.tasks};
     this.drawTabs();
@@ -181,8 +205,23 @@ const App = {
   /* Các lượt vẽ nối đuôi nhau: bấm nhanh hai mục mà để chạy song song thì
      lượt nào hỏi máy chủ lâu hơn sẽ đè lên lượt mới hơn. */
   render(){
-    this._hang = (this._hang || Promise.resolve()).then(() => this._render()).catch(e => toast(e.message, 'bad'));
+    this._hang = (this._hang || Promise.resolve()).then(async () => {
+      /* Mạng chậm: nửa giây chưa có gì thì hiện vạch chạy ở đầu trang, khỏi
+         tưởng bấm hụt rồi bấm thêm lần nữa. */
+      const vach = $('#busy'), t = setTimeout(() => { if (vach) vach.hidden = false; }, 400);
+      try{ await this._render(); this._veRoi = this.cur; }
+      catch(e){ this.veLoi(e); }
+      finally{ clearTimeout(t); if (vach) vach.hidden = true; }
+    });
     return this._hang;
+  },
+
+  /* Không tải được màn vừa mở. Màn đang xem mà chỉ tải lại thì giữ nguyên,
+     báo một câu; chuyển sang màn khác thì phải thay nội dung — để màn cũ nằm
+     dưới tên màn mới là người xem đọc nhầm số. */
+  veLoi(e){
+    if (!API.token || this._veRoi === this.cur) return toast(e.message, 'bad');
+    $('#view').innerHTML = Views.loi(e.message, this.stack.length > 1);
   },
 
   async _render(){
@@ -193,7 +232,11 @@ const App = {
       view.innerHTML = Views.login(this.shop);
       return;
     }
-    if (!this.today) try{ this.applyMe(await API.call('me')); }catch(e){ if (!API.token) return this._render(); }
+    if (!this._coMe || !this.today){
+      try{ this.applyMe(await API.call('me')); }catch(e){ if (!API.token) return this._render(); }
+      /* Mất mạng ngay lúc mở app: tạm lấy ngày của máy, có mạng máy chủ sửa lại. */
+      if (!this.today) this.today = this.iso(new Date());
+    }
 
     tabs.hidden = false;
     this.drawTabs();
@@ -474,7 +517,7 @@ const App = {
     this._ccT = setInterval(async () => {
       const dangXem = this.cur.name === 'cc' && API.token && !API.isPersonal() && (!API.isOwner() || this.ccUi.code);
       if (!dangXem){ if (this.cur.name !== 'cc'){ clearInterval(this._ccT); this._ccT = null; } return; }
-      const c = this.ccCode; if (!c || this._ccBusy) return;
+      const c = this.ccCode; if (!c || this._ccBusy || Date.now() < (this._ccCho || 0)) return;
       const left = Math.max(0, Math.round((c.until - Date.now()) / 1000));
       const bar = $('#ccBar'); if (bar) bar.style.width = Math.round(left / c.period * 100) + '%';
       if (left > 0 || document.hidden) return;
@@ -483,7 +526,8 @@ const App = {
         await this.ccMaLay();
         if (API.isOwner()){ const el = $('#ccCode'); if (el) el.textContent = this.ccCode.code.slice(0, 3) + ' ' + this.ccCode.code.slice(3); }
         else this.ccVe();
-      }catch(e){}finally{ this._ccBusy = false; }
+      }catch(e){ this._ccCho = Date.now() + 5000; }      // mất mạng: 5 giây thử lại, không hỏi dồn mỗi giây
+      finally{ this._ccBusy = false; }
     }, 1000);
   },
 
@@ -501,6 +545,7 @@ const App = {
     const ma = String(code || '').replace(/\D/g, '');
     if (ma.length !== 6) return toast('Gõ đủ 6 số trên máy quầy', 'bad');
     const st = this.data.ccSt, ra = st && st.in_shift;
+    if (st && st.shop_set) toast('Đang lấy vị trí…', '');
     const p = st && st.shop_set ? await this.viTri(6000) : null;
     const r = await API.call(ra ? 'clock_out' : 'clock_in', {code: ma, ...(p ? {lat: p.lat, lng: p.lng} : {})});
     toast((ra ? 'Đã ra ca lúc ' + r.time + ' · ' + Views.ccGio(r.hours) : 'Đã vào ca lúc ' + r.time) + (r.far ? ' — bạn đang cách tiệm ' + r.dist + 'm, chủ sẽ thấy' : ''), r.far ? 'bad' : 'ok');
@@ -519,6 +564,7 @@ const App = {
     if (!gc.who && coTen(d.me) && API.isOwner()) gc.who = d.me;
   },
 
+  ketVe(){ const y = window.scrollY; $('#view').innerHTML = Views.ket(this.data.ket, this.ketUi); window.scrollTo(0, y); },
   gcVe(){ const y = window.scrollY; $('#view').innerHTML = Views.ketGc(this.data.ket, this.gc); window.scrollTo(0, y); this.gcLive(); },
 
   /* Gõ số đếm → cập nhật lệch / rút mang về ngay, không vẽ lại cả màn. */
@@ -603,7 +649,7 @@ const App = {
     return {cus: null, q: '', rows: null, err: '', newCus: false, newPhone: '',
             barber: null, lines: [], promo: 0, tip: '', mdReason: '', pay: '', given: '', cashPart: '',
             guests: 0, target: 0, gBarber: {},
-            note: '', date: this.today, done: null,
+            note: '', ngayBu: '', done: null,      /* ngayBu: chỉ có khi chủ chọn ghi bù ngày cũ */
             /* Quy trình phục vụ: {id bước: {st: 'done'|'skip', opt, reason}}, điểm khách chấm, góp ý. */
             steps: {}, rating: 0, fb: '',
             opened_at: Math.floor(Date.now() / 1000), rev: 0, sig: '',
@@ -645,10 +691,17 @@ const App = {
   tixPick(t){
     const o = {};
     ['cus', 'barber', 'lines', 'promo', 'tip', 'mdReason', 'pay', 'given', 'cashPart', 'guests', 'target', 'gBarber',
-     'note', 'date', 'booking', 'bookingLabel', 'steps', 'rating', 'fb', 'opened_at'].forEach(k => { if (t[k] !== undefined) o[k] = t[k]; });
+     'note', 'ngayBu', 'booking', 'bookingLabel', 'steps', 'rating', 'fb', 'opened_at'].forEach(k => { if (t[k] !== undefined) o[k] = t[k]; });
     return o;
   },
   tixSig(t){ return JSON.stringify(this.tixPick(t)); },
+  /* steps / gBarber phải là {}: bản cũ trả {} rỗng thành [], tick vào [] thì
+     JSON.stringify bỏ sạch — phiếu làm đủ mà lúc tính tiền báo "chưa đánh
+     dấu". */
+  tixNorm(t){
+    ['steps', 'gBarber'].forEach(k => { if (!t[k] || Array.isArray(t[k])) t[k] = Object.assign({}, t[k]); });
+    return t;
+  },
 
   tixLabel(t){
     return t.cus ? (t.cus.walkin ? 'Khách lẻ' : t.cus.name || t.cus.phone || 'Khách')
@@ -675,7 +728,7 @@ const App = {
   tixLoad(){
     let ds = [];
     try{ ds = JSON.parse(localStorage.getItem('memberhub.tix') || '[]'); }catch(e){}
-    this.tix = ds.map(x => Object.assign(this.posBlank(), x));
+    this.tix = ds.map(x => this.tixNorm(Object.assign(this.posBlank(), x)));
     let cur = '';
     try{ cur = localStorage.getItem('memberhub.tixcur') || ''; }catch(e){}
     this.pos = this.tix.find(t => t.ref === cur) || null;
@@ -735,6 +788,7 @@ const App = {
     let r;
     /* Lỗi thì thôi — bán hàng vẫn chạy với phiếu đang có trên máy. */
     try{ r = await API.call('tickets'); }catch(e){ return; }
+    this.setToday(r.today);
     this.ketNhan = r.ket || null;
     const kb = $('#ketbar'); if (kb) kb.innerHTML = Views.ketBanner();
     const thay = this.tixMerge(r.rows);
@@ -756,14 +810,14 @@ const App = {
       if (daTra.has(r.ref)) return;
       let t = this.tix.find(x => x.ref === r.ref);
       if (!t){
-        t = Object.assign(this.posBlank(), r.state, {ref: r.ref, rev: r.rev, opened_at: r.opened_at, total: r.total});
+        t = this.tixNorm(Object.assign(this.posBlank(), r.state, {ref: r.ref, rev: r.rev, opened_at: r.opened_at, total: r.total}));
         t.sig = this.tixSig(t);
         this.tix.push(t);
         return;
       }
       /* Bản máy chủ mới hơn và máy này không sửa gì dở → lấy bản máy chủ. */
       if (r.rev > t.rev && this.tixSig(t) === t.sig){
-        Object.assign(t, r.state, {rev: r.rev, total: r.total});
+        this.tixNorm(Object.assign(t, r.state, {rev: r.rev, total: r.total}));
         t.sig = this.tixSig(t);
         if (t === this.pos) thayCur.v = true;
       }
@@ -777,6 +831,11 @@ const App = {
 
   drawTixBar(){ const b = $('#tixbar'); if (b) b.innerHTML = Views.posTix(this.tix, this.pos); },
 
+  /* Ô "Giảm thêm" của một dòng. Gõ đúng số 0 nghĩa là món này KHÔNG giảm gì
+     hết, kể cả theo hạng (mdKhong) — trước đây quầy phải gõ 1đ để né. */
+  mdSo(l){ return l.mdOpen ? Number(String(l.mdisc || '').replace(/\D/g, '')) || 0 : 0; },
+  mdKhong(l){ return !!l.mdOpen && /^0+$/.test(String(l.mdisc == null ? '' : l.mdisc).trim()); },
+
   /* Cùng công thức với mhQuote (api/lib.php) — đây chỉ để hiện trước;
      máy chủ tính lại và từ chối nếu lệch. */
   quote(){
@@ -784,11 +843,11 @@ const App = {
     const lines = st.lines.map(l => {
       const s = sv.find(x => x.id === l.sid) || {price: 0, discountable: 0};
       return {svc: s, qty: l.qty, unit: s.price || Number(l.price) || 0, guest: l.guest || 0,
-              mdisc: l.mdOpen ? Number(String(l.mdisc || '').replace(/\D/g, '')) || 0 : 0};
+              mdisc: this.mdSo(l), nodisc: this.mdKhong(l)};
     });
     const gross = lines.map(l => l.unit * l.qty);
-    /* Món giảm thêm tay thì bỏ qua hạng / khuyến mãi. */
-    const elig = lines.map((l, i) => l.svc.discountable && !l.mdisc ? i : -1).filter(i => i >= 0);
+    /* Món giảm thêm tay, hay quầy bấm "Không giảm", thì bỏ qua hạng / khuyến mãi. */
+    const elig = lines.map((l, i) => l.svc.discountable && !l.mdisc && !l.nodisc ? i : -1).filter(i => i >= 0);
     /* Giảm theo hạng chỉ cho khách chính, không cho bạn đi cùng. */
     const hangIdx = elig.filter(i => !lines[i].guest);
     const chia = (tong, chon) => {
@@ -838,7 +897,7 @@ const App = {
      lý do cho quầy đọc. Máy chủ kiểm lại lúc thanh toán. */
   promoBlock(p){
     const st = this.pos, sv = this.posData.services || [];
-    const date = st.date || this.today;
+    const date = st.ngayBu || this.today;
     if (p.wd.length && !p.wd.includes(new Date(date + 'T00:00:00').getDay()))
       return 'Chỉ áp dụng ' + p.wd.map(i => THU[i]).join(', ');
     if (date === this.today && (p.time_from || p.time_to)){
@@ -854,8 +913,7 @@ const App = {
     if ((p.new_only || p.once_per) && cus.offline) return 'Mất mạng — không kiểm tra được khách';
     if (p.new_only && cus.visits > 0) return 'Chỉ cho khách lần đầu đến';
     if (p.once_per && (cus.promo_used || []).includes(p.id)) return 'Khách đã dùng khuyến mãi này rồi';
-    const md = l => l.mdOpen ? Number(String(l.mdisc || '').replace(/\D/g, '')) || 0 : 0;
-    if (p.svc.length && !st.lines.some(l => !md(l) && p.svc.includes(l.sid))) return 'Hoá đơn chưa có dịch vụ được giảm';
+    if (p.svc.length && !st.lines.some(l => !this.mdSo(l) && !this.mdKhong(l) && p.svc.includes(l.sid))) return 'Hoá đơn chưa có dịch vụ được giảm';
     return '';
   },
 
@@ -888,7 +946,8 @@ const App = {
     const set = (sel, html) => { const e = $(sel); if (e) e.innerHTML = html; };
     set('#posTotal', tien(tong));
     set('#posSub', tien(q.subtotal));
-    q.lines.forEach((l, i) => { set('#pnet' + i, tien(l.net)); set('#pdisc' + i, l.disc ? ' · −' + tienGon(l.disc) : ''); });
+    q.lines.forEach((l, i) => { set('#pnet' + i, tien(l.net)); set('#pdisc' + i, l.disc ? ' · −' + tienGon(l.disc) : '');
+                                set('#pmdh' + i, Views.mdHint(st.lines[i])); });
     const dr = $('#posDiscRow');
     if (dr) dr.style.display = q.discount - q.mdisc ? '' : 'none';
     set('#posDiscNote', 'Giảm · ' + esc(q.note));
@@ -903,6 +962,16 @@ const App = {
     if (w){ w.textContent = thieu; w.style.display = thieu ? '' : 'none'; }
   },
 
+  /* Thẻ khách từ máy chủ → phần khách trên phiếu. Đủ cả số hoá đơn cũ và
+     khuyến mãi đã dùng, thiếu là khách quen được "khuyến mãi lần đầu". */
+  cusOf(c){
+    const gifts = [];
+    c.rewards.forEach(p => p.pending.forEach(e => gifts.push(e.gift)));
+    if (c.bday && c.bday.pending) gifts.push('🎂 ' + c.bday.gift);
+    return {id: c.customer.id, name: c.customer.name, phone: c.customer.phone, tier: c.tier.tier, cuts: c.stats.cuts,
+            visits: c.stats.visits, promo_used: c.promo_used || [], last_barber_id: c.last_barber_id, gifts};
+  },
+
   async posPick(id){
     /* Khách này đã có phiếu đang mở (vd. ngồi chờ từ nãy) → mở phiếu đó,
        không tạo phiếu thứ hai. */
@@ -912,11 +981,7 @@ const App = {
       return this.posSwitch(co.ref);
     }
     const c = await API.call('customer_get', {id});
-    const gifts = [];
-    c.rewards.forEach(p => p.pending.forEach(e => gifts.push(e.gift)));
-    if (c.bday && c.bday.pending) gifts.push('🎂 ' + c.bday.gift);
-    this.pos.cus = {id: c.customer.id, name: c.customer.name, phone: c.customer.phone, tier: c.tier.tier,
-                    cuts: c.stats.cuts, visits: c.stats.visits, promo_used: c.promo_used || [], last_barber_id: c.last_barber_id, gifts};
+    this.pos.cus = this.cusOf(c);
     /* Chọn sẵn thợ lượt trước — khách quen phần lớn ngồi lại ghế cũ. */
     if (!this.pos.barber && (this.posData.barbers || []).some(b => b.id === c.last_barber_id)) this.pos.barber = c.last_barber_id;
     this.drawPos();
@@ -953,13 +1018,13 @@ const App = {
       customer_phone: off ? st.cus.phone : undefined, customer_name: off ? st.cus.name : undefined,
       offline_at: off ? Math.floor(Date.now() / 1000) : undefined,
       barber_id: st.barber || 0,
-      items: st.lines.map((l, i) => ({service_id: l.sid, qty: l.qty, price: Number(l.price) || undefined, mdisc: q.lines[i].mdisc,
+      items: st.lines.map((l, i) => ({service_id: l.sid, qty: l.qty, price: Number(l.price) || undefined, mdisc: q.lines[i].mdisc, nodisc: this.mdKhong(l) ? 1 : undefined,
                                       detail: (l.detail || '').trim(), guest: l.guest || 0,
                                       barber_id: l.guest ? (st.gBarber || {})[l.guest] || 0 : 0})),
       promo_id: st.promo && !this.promoBlock((this.posData.promos || []).find(p => p.id === st.promo) || {wd: [], svc: []}) ? st.promo : 0,
       mdisc_reason: st.mdReason,
       tip: st.tipN, pay_cash: cash, pay_transfer: tong - cash, note: st.note,
-      expect_total: q.total, date: API.isOwner() ? st.date : undefined, client_ref: st.ref, booking_id: st.booking || 0,
+      expect_total: q.total, date: API.isOwner() && st.ngayBu ? st.ngayBu : undefined, client_ref: st.ref, booking_id: st.booking || 0,
       steps: st.steps || {}, rating: st.rating || 0, feedback: st.fb || ''};
     try{ r = await API.call('bill_create', payload); }
     catch(err){
@@ -968,7 +1033,12 @@ const App = {
       if (err.code === 'offline') return this.posOffline(payload, tong, cash);
       /* Giá / hạng / khuyến mãi vừa đổi ở máy khác: tải lại rồi vẽ lại để
          quầy thấy số mới, bấm thanh toán lần nữa. */
-      if (err.code === 'price_changed'){ this.posData = await API.call('pos_init'); this.drawPos(); }
+      if (err.code === 'price_changed'){
+        this.posData = await API.call('pos_init');
+        if (this.posData.tier_disc !== undefined) this.tierDisc = this.posData.tier_disc;
+        if (st.cus && st.cus.id) st.cus = this.cusOf(await API.call('customer_get', {id: st.cus.id}));
+        this.drawPos();
+      }
       throw err;
     }
     st.done = r;
@@ -1299,33 +1369,67 @@ const App = {
     window.addEventListener('pointermove', move, {passive: false}); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
   },
 
+  /* Số lượng một khoản lương: số nguyên. Gõ "1,5" mà lặng lẽ thành 1 là sai tiền. */
+  paySl(v){
+    const s = String(v == null ? '' : v).trim();
+    if (s === '') return 1;
+    if (!/^\d{1,5}$/.test(s) || !Number(s)) throw new Error('Số lượng là số nguyên (vd. 3). Lẻ thì để số lượng 1 rồi ghi thẳng số tiền.');
+    return Number(s);
+  },
+
+  /* Gõ / chọn đúng tên một khoản đã từng ghi: điền tiền, nhóm, cộng–trừ,
+     hằng tháng theo lần gần nhất — chỉ khi ô tiền còn trống. */
+  payGoiY(f){
+    const o = $('#payGoiY'), ten = this.fold(f.label.value);
+    const x = ten && (this.data.payroll.goi_y || []).find(g => this.fold(g.label) === ten);
+    if (!x){
+      /* Gõ "Thưởng" rồi gõ tiếp " lễ": không còn là khoản cũ — trả ô tiền về trống. */
+      if (f.dataset.goi){ delete f.dataset.goi; f.rate.value = ''; f.qty.value = '1'; f.recurring.value = '0'; if (o) o.hidden = true; }
+      return;
+    }
+    if (f.rate.value && !f.dataset.goi) return;
+    f.sign.value = String(x.sign); f.qty.value = x.qty; f.rate.value = soTien(x.rate); f.recurring.value = String(x.recurring);
+    if (!f.grp.value.trim() || f.dataset.goi) f.grp.value = x.grp;
+    f.dataset.goi = '1';
+    if (o){ o.hidden = false; o.textContent = '↳ Đã điền theo lần gần nhất: ' + (x.sign < 0 ? 'trừ ' : 'cộng ') + tien(x.qty * x.rate) + (x.recurring ? ', hằng tháng' : ', 1 lần') + ' — sửa lại được.'; }
+  },
+
   payVe(){ const y = window.scrollY; $('#view').innerHTML = Views.payroll(this.data.payroll, this.pay); window.scrollTo(0, y); },
 
-  printPayroll(){
+  /* In lương. Đang mở tab một thợ → phiếu của thợ đó. Ở tab Tổng hợp → bảng cả
+     quỹ, hoặc (tatCa) phiếu từng thợ, mỗi người một trang. */
+  printPayroll(tatCa){
     const d = this.data.payroll;
     const t = d.rows.find(x => x.id === this.pay.open);
+    const thang = esc(d.month.slice(5)) + '/' + esc(d.month.slice(0, 4));
+    const chot = d.closed ? 'Đã chốt ' + new Date(d.closed.at * 1000).toLocaleString('vi-VN') : 'Tạm tính — chưa chốt';
     const css = `body{font:13px/1.5 -apple-system,Segoe UI,Roboto,Arial,sans-serif;margin:16px;color:#000}
-      table{border-collapse:collapse;width:100%}td,th{border:1px solid #999;padding:5px 8px;text-align:left}.r{text-align:right}
+      table{border-collapse:collapse;width:100%}td,th{border:1px solid #999;padding:5px 8px;text-align:left;vertical-align:top}.r{text-align:right;white-space:nowrap}
+      th.r{white-space:normal;vertical-align:bottom}
       .sec td{background:#eee;font-weight:700}.tot td{font-weight:700}.net td{font-weight:800;font-size:15px;background:#f6f0e0}.gap td{border:0;height:14px;padding:0}
-      .badge,button{display:none}.dim{color:#555}h1{font-size:18px}`;
-    if (t){
-      return this.printHtml(`<!doctype html><html><head><meta charset="utf-8"><title>Phiếu lương ${esc(t.name)}</title><style>${css}</style></head><body>
-        <h1>${esc(this.shop)} — Phiếu lương ${esc(t.name)} · tháng ${esc(d.month.slice(5))}/${esc(d.month.slice(0, 4))}</h1>
-        <p>${d.closed ? 'Đã chốt ' + new Date(d.closed.at * 1000).toLocaleString('vi-VN') : 'Tạm tính — chưa chốt'}</p>
-        ${Views.paySheet(t, true)}
-        <p style="margin-top:30px;display:flex;justify-content:space-around"><span>Người nhận</span><span>Chủ quán</span></p></body></html>`);
-    }
-    const dong = d.rows.map(t => `<tr><td>${esc(t.name)}</td><td>${t.bills}</td><td>${tien(t.base)}</td><td>${tien(t.wage)}</td>
-      <td>${tien(t.comm)}</td><td>${d.tip_included ? tien(t.tip) : '—'}</td><td>${t.adj ? tien(t.adj) : ''}</td><td><b>${tien(t.total)}</b></td></tr>
-      ${t.adjust.map(a => `<tr class="s"><td colspan="7">· ${esc(a.label)}</td><td>${tien(a.amount)}</td></tr>`).join('')}`).join('');
-    this.printHtml(`<!doctype html><html><head><meta charset="utf-8"><title>Bảng lương ${esc(d.month)}</title><style>
-      body{font:13px/1.5 -apple-system,Segoe UI,Roboto,Arial,sans-serif;margin:16px;color:#000}
-      table{border-collapse:collapse;width:100%}td,th{border:1px solid #999;padding:5px 8px;text-align:right}
-      td:first-child,th:first-child{text-align:left}.s td{border:0;color:#444;font-size:12px}h1{font-size:18px}
-    </style></head><body><h1>${esc(this.shop)} — Bảng lương tháng ${esc(d.month.slice(5))}/${esc(d.month.slice(0, 4))}</h1>
-      ${d.closed ? `<p>Đã chốt ${new Date(d.closed.at * 1000).toLocaleString('vi-VN')}</p>` : '<p>Tạm tính — chưa chốt</p>'}
-      <table><tr><th>Thợ</th><th>HĐ</th><th>Lương cứng</th><th>Tiền công lượt</th><th>Hoa hồng SP</th><th>Tip</th><th>Thưởng/trừ</th><th>Tổng nhận</th></tr>
-      ${dong}<tr><td colspan="7"><b>Tổng</b></td><td><b>${tien(d.rows.reduce((a, t) => a + t.total, 0))}</b></td></tr></table></body></html>`);
+      .subgrp td{font-weight:700;background:#f8f6f1;border-top:2px solid #b9a26a}.ingrp td:nth-child(2){padding-left:20px}
+      .stt{width:26px;text-align:center;color:#555}.pnote{font-size:12px;color:#333;max-width:220px}.gc{font-size:12px;color:#444}
+      tr{break-inside:avoid}.trang{break-after:page}.trang:last-child{break-after:auto}
+      .badge,button,.mq{display:none}.dim{color:#555}h1{font-size:18px;margin:0 0 4px}`;
+    const trang = (ten, than) => this.printHtml(`<!doctype html><html><head><meta charset="utf-8"><title>${ten}</title><style>${css}</style></head><body>${than}</body></html>`);
+    const phieu = x => `<div class="trang"><h1>${esc(this.shop)} — Phiếu lương ${esc(x.name)} · tháng ${thang}</h1><p>${chot}</p>
+      ${Views.paySheet(x, true)}
+      <p style="margin-top:30px;display:flex;justify-content:space-around"><span>Người nhận</span><span>Chủ quán</span></p></div>`;
+    if (t) return trang('Phiếu lương ' + esc(t.name), phieu(t));
+    if (tatCa) return trang('Phiếu lương ' + esc(d.month), d.rows.map(phieu).join(''));
+    const tong = k => d.rows.reduce((a, x) => a + Views.payParts(x)[k], 0);
+    const o = (v, tru) => `<td class="r">${v ? (tru ? '−' : '') + tien(v) : ''}</td>`;
+    const khoan = (x, am) => Views.payGroups(x.adjust.filter(a => am ? a.amount < 0 : a.amount > 0)).map(({g, ds}) =>
+      (g ? `<b>${esc(g)}:</b> ` : '') + ds.map(a => esc(a.label) + (a.qty > 1 ? ' ' + a.qty + ' × ' + tien(a.rate) : '') + ' ' + (am ? '−' : '+') + tien(Math.abs(a.amount))
+        + (a.note ? ` <i>(${esc(a.note)})</i>` : '')).join(' · ')).join('<br>');
+    trang('Bảng lương ' + esc(d.month), `<h1>${esc(this.shop)} — Bảng lương tháng ${thang}</h1><p>${chot}</p>
+      <table><tr><th>Thợ</th><th class="r">Hoá đơn</th><th class="r">I. Lương cứng</th><th class="r">II. Tiền công</th><th class="r">III. Hoa hồng</th>
+        <th class="r">IV. Phụ cấp · thưởng</th><th class="r">V. Trừ</th><th class="r">Thực nhận</th></tr>
+      ${d.rows.map(x => { const p = Views.payParts(x), kc = khoan(x, false), kt = khoan(x, true);
+        return `<tr><td><b>${esc(x.name)}</b></td><td class="r">${x.bills}</td>${o(p.base)}${o(p.wage)}${o(p.comm)}${o(p.plus)}${o(p.minus, true)}<td class="r"><b>${tien(x.total)}</b></td></tr>`
+          + (kc || kt ? `<tr><td></td><td colspan="7" class="gc">${[kc, kt].filter(Boolean).join('<br>')}</td></tr>` : ''); }).join('')}
+      <tr class="tot"><td>Tổng</td><td class="r">${d.rows.reduce((a, x) => a + x.bills, 0)}</td>${o(tong('base'))}${o(tong('wage'))}${o(tong('comm'))}${o(tong('plus'))}${o(tong('minus'), true)}
+        <td class="r">${tien(d.rows.reduce((a, x) => a + x.total, 0))}</td></tr></table>`);
   },
 
   leftHtml(tu){
@@ -1397,12 +1501,12 @@ const App = {
      thêm ra màn hình chính. Bấm lần đầu nút đổi chữ, bấm lần nữa mới làm. */
   hoiLai(el, hoi){
     if (el.dataset.sure === '1') return true;
-    const cu = el.textContent;
+    const cu = el.innerHTML;
     el.dataset.sure = '1';
     el.textContent = hoi;
     el.classList.add('hoi');
     setTimeout(() => {
-      if (el.isConnected){ el.dataset.sure = ''; el.textContent = cu; el.classList.remove('hoi'); }
+      if (el.isConnected){ el.dataset.sure = ''; el.innerHTML = cu; el.classList.remove('hoi'); }
     }, 4000);
     return false;
   },
@@ -1454,9 +1558,7 @@ const App = {
           const co = this.tix.find(t => t.cus && t.cus.id === c.customer.id && !t.cus.walkin);
           if (co){ this.pos = co; toast('Khách này đang có phiếu — đã mở phiếu đó', 'ok'); return this.go('pos'); }
           this.posReset();
-          this.pos.cus = {id: c.customer.id, name: c.customer.name, phone: c.customer.phone, tier: c.tier.tier,
-                          cuts: c.stats.cuts, last_barber_id: c.last_barber_id,
-                          gifts: [].concat(...c.rewards.map(p => p.pending.map(e => e.gift)), c.bday && c.bday.pending ? ['🎂 ' + c.bday.gift] : [])};
+          this.pos.cus = this.cusOf(c);
           this.pos.barber = c.last_barber_id;
           await this.go('pos');
           /* Thợ lượt trước đã nghỉ thì bỏ chọn. */
@@ -1542,7 +1644,7 @@ const App = {
         }
         case 'bookToPos': {
           const b = ((this.data.sched || {}).rows || []).concat(this.posData.bookings || []).find(x => x.id === id);
-          if (b) return this.bookToPos(b);
+          if (b) return await this.bookToPos(b);
           return;
         }
         case 'bkSvc': {
@@ -1569,7 +1671,9 @@ const App = {
           return;
         case 'backupNow': {
           el.disabled = true; el.textContent = 'Đang sao lưu…';
-          const r = (await API.call('backup_now', {mail: 1})).result;
+          let r;
+          try{ r = (await API.call('backup_now', {mail: 1})).result; }
+          catch(err){ toast(err.message, 'bad'); return this.render(); }
           toast(r.ok && !r.error ? 'Đã sao lưu' + (r.mailed ? ' & gửi Gmail' : '') : 'Sao lưu lỗi: ' + r.error, r.ok && !r.error ? 'ok' : 'bad');
           return this.render();
         }
@@ -1605,11 +1709,19 @@ const App = {
         /* Giảm thêm tay một món: mở ô nhập số tiền giảm; bấm × là bỏ. */
         case 'posMd': {
           const i = Number(el.dataset.i), l = this.pos.lines[i];
-          l.mdOpen = !l.mdOpen;
-          if (!l.mdOpen) l.mdisc = '';
+          Object.assign(l, {mdOpen: !l.mdOpen, mdisc: '', mdU: 0});
           this.drawPos();
           if (l.mdOpen){ const o = document.getElementById('posMd' + i); if (o) o.focus(); }
           return;
+        }
+        /* Nút giảm nhanh: số tiền + lý do hay dùng, hoặc "Không giảm" (0đ).
+           Lý do quầy đã tự gõ cho hoá đơn này thì giữ nguyên. */
+        case 'posMdQ': {
+          const l = this.pos.lines[Number(el.dataset.i)], r = el.dataset.r || '';
+          const mau = (this.posData.mdisc_quick || []).map(x => x.note);
+          Object.assign(l, {mdOpen: true, mdisc: el.dataset.v, mdU: Math.round(Number(el.dataset.v) / l.qty)});
+          if (r && (!this.pos.mdReason.trim() || mau.includes(this.pos.mdReason))) this.pos.mdReason = r;
+          return this.drawPos();
         }
         /* Người đi cùng: thêm một nhóm món, bấm tên nhóm để chọn nhóm đang thêm. */
         case 'posGuestAdd':
@@ -1628,6 +1740,8 @@ const App = {
         case 'posQty': {
           const i = Number(el.dataset.i), l = this.pos.lines[i];
           l.qty += Number(el.dataset.d);
+          /* Giảm bằng nút nhanh là giảm cho từng cái — thêm / bớt số lượng thì theo. */
+          if (l.mdOpen && l.mdU) l.mdisc = String(l.mdU * l.qty);
           if (l.qty <= 0) this.pos.lines.splice(i, 1);
           return this.drawPos();
         }
@@ -1694,7 +1808,7 @@ const App = {
 
         /* ----- lương ----- */
         case 'payOpen':
-          this.pay.open = id;
+          Object.assign(this.pay, {open: id, edit: null});
           $('#view').innerHTML = Views.payroll(this.data.payroll, this.pay);
           return;
         case 'payAdjEdit': this.pay.edit = id; return this.payVe();
@@ -1704,7 +1818,6 @@ const App = {
           this.data.payroll = await API.call('payroll_adjust_del', {id});
           this.pay.edit = null;
           return this.payVe();
-          return;
         }
         case 'payClose': {
           if (!this.hoiLai(el, 'Chốt thật? Bấm lần nữa')) return;
@@ -1721,13 +1834,22 @@ const App = {
           return;
         }
         case 'payPrint': return this.printPayroll();
+        case 'payPrintAll': return this.printPayroll(true);
+        /* "+ thêm" ở tên mục / tên nhóm: form Thêm chọn sẵn mục và nhóm đó. */
+        case 'payAddIn': {
+          this.pay.moi = {sign: Number(el.dataset.s), grp: el.dataset.g || ''};
+          this.pay.edit = null;
+          this.payVe();
+          const f = $('#payAdjForm');
+          if (f){ f.scrollIntoView({block: 'center', behavior: 'smooth'}); f.querySelector('[name=label]').focus({preventScroll: true}); }
+          return;
+        }
         case 'payCopy': {
           el.disabled = true;
           const r = await API.call('payroll_adjust_copy', {month: this.data.payroll.month, barber_id: id});
           this.data.payroll = r;
           toast(r.copied ? 'Đã chép ' + r.copied + ' khoản' : 'Các khoản hằng tháng đã có đủ', 'ok');
-          $('#view').innerHTML = Views.payroll(this.data.payroll, this.pay);
-          return;
+          return this.payVe();
         }
 
         /* ----- chấm công ----- */
@@ -1765,10 +1887,18 @@ const App = {
         case 'gcWho': this.gc.who = el.dataset.v; return this.gcVe();
         case 'gcCa':  this.gc.ca = el.dataset.v; return this.gcVe();
         case 'gcDe':  this.gc.de = el.dataset.v; return this.gcVe();
-        case 'gcLuu': return this.gcLuu(el);
+        case 'gcLuu': return await this.gcLuu(el);      // await: thiếu nó thì máy chủ từ chối mà màn hình im re
         case 'ketBb': return this.push({name: 'ketBb', id});
-        case 'ketDc': this.ketUi.dc = !this.ketUi.dc; $('#view').innerHTML = Views.ket(this.data.ket, this.ketUi); return;
-        case 'ketMvKind': this.ketUi.mvKind = el.dataset.v; $('#view').innerHTML = Views.ket(this.data.ket, this.ketUi); return;
+        case 'ketDc': this.ketUi.dc = !this.ketUi.dc; return this.ketVe();
+        case 'ketMvKind': this.ketUi.mvKind = el.dataset.v; return this.ketVe();
+        /* Khoản hay ghi: điền sẵn số tiền + nội dung, sửa được, bấm Ghi mới lưu. */
+        case 'ketMvQ': {
+          const so = Number(el.dataset.v);
+          Object.assign(this.ketUi, {mvKind: so < 0 ? 'chi' : 'thu', mv: {amount: String(Math.abs(so)), note: el.dataset.n}});
+          this.ketVe();
+          const b = document.querySelector('#ketMvForm [type=submit]'); if (b) b.focus();
+          return;
+        }
         case 'shiftEdit':   this.shiftUi = {date: this.data.day.date, edit: true}; return this.render();
         case 'shiftCancel': this.shiftUi = {date: this.data.day.date}; return this.render();
         case 'shiftClose': {
@@ -1877,7 +2007,7 @@ const App = {
           API.clear();
           /* Máy quầy dùng chung: chủ đăng xuất xong thì danh sách khách (có
              số điện thoại đầy đủ) không được nằm lại trong bộ nhớ trang. */
-          this.today = ''; this.data = {}; this.services = null; this.barbers = null; this.pos = null; this.posData = {};
+          this.today = ''; this._coMe = false; this.data = {}; this.services = null; this.barbers = null; this.pos = null; this.posData = {};
           this.tix = []; this._paid = [];
           try{ localStorage.removeItem('memberhub.tix'); localStorage.removeItem('memberhub.tixcur'); }catch(e){}
           this.look = {q: '', mode: 'num', rows: null, err: ''};
@@ -2058,7 +2188,8 @@ const App = {
             this.data.board.tasks = (await API.call('task_done', {id, due: el.dataset.due,
               note: (ui.tkNote[k] || '').trim(), photo: ui.tkPhoto[k] || ''})).tasks;
           }catch(err){
-            if (err.data && err.data.tasks){ this.data.board.tasks = err.data.tasks; this.drawBoard(); }
+            if (err.data && err.data.tasks) this.data.board.tasks = err.data.tasks;
+            this.drawBoard();                 // vẽ lại để nút trở về chữ cũ
             throw err;
           }
           delete ui.tkSteps[k]; delete ui.tkPhoto[k]; delete ui.tkNote[k]; ui.tkOpen = '';
@@ -2252,6 +2383,7 @@ const App = {
     }
     if (t.closest && t.closest('#ketMvForm, #ketDcForm')){
       if (t.dataset.money !== undefined) this.dinhDangTien(t);
+      if (t.closest('#ketMvForm')) (this.ketUi.mv = this.ketUi.mv || {})[t.name] = t.value;
       return;
     }
     if (/^sh(Open|Count|Keep|Note)$/.test(t.id)){
@@ -2261,6 +2393,11 @@ const App = {
     }
     if (t.closest && t.closest('#moveForm, #payAdjForm, #kpiForm, .payAdjEdit')){
       if (t.dataset.money !== undefined) this.dinhDangTien(t);
+      const f = t.form;
+      if (f && f.id === 'payAdjForm'){
+        if (t.name === 'label') this.payGoiY(f);
+        if (t.name === 'rate' || t.name === 'qty'){ delete f.dataset.goi; const o = $('#payGoiY'); if (o) o.hidden = true; }
+      }
       return;
     }
     if (this.pos && t.closest && t.closest('.poswrap')){
@@ -2270,7 +2407,7 @@ const App = {
         /* Giá đổi thì giảm giá và thành tiền từng dòng đổi theo — vẽ lại khi
            rời ô (change), lúc đang gõ chỉ cập nhật tổng. */
       }
-      if (t.dataset.pmd !== undefined) this.pos.lines[Number(t.dataset.pmd)].mdisc = t.value;
+      if (t.dataset.pmd !== undefined) Object.assign(this.pos.lines[Number(t.dataset.pmd)], {mdisc: t.value, mdU: 0});
       if (t.dataset.pdetail !== undefined){
         /* Chọn đúng tên đã bán trước đây → điền giá lần bán gần nhất nếu ô giá còn trống. */
         const i = Number(t.dataset.pdetail), l = this.pos.lines[i];
@@ -2314,7 +2451,8 @@ const App = {
       return;
     }
     if (t.id === 'mineMonth' && t.value){ this.mine.month = t.value; return this.render(); }
-    if (t.id === 'payMonth' && t.value){ this.cur.month = t.value; this.pay.open = 0; return this.render(); }
+    /* Đổi tháng thì vẫn đứng ở tab thợ đang xem — thường là để so hai tháng. */
+    if (t.id === 'payMonth' && t.value){ this.cur.month = t.value; Object.assign(this.pay, {edit: null}); return this.render(); }
     if (t.id === 'roundStep' || t.id === 'roundMode'){
       return API.call('setting_save', {key: t.id === 'roundStep' ? 'disc_round' : 'disc_round_mode', value: t.value})
         .then(r => { this.data.round = [t.id === 'roundStep' ? Number(t.value) : this.data.round[0],
@@ -2341,8 +2479,9 @@ const App = {
         .then(url => { this.boardUi.tkPhoto[k] = url; this.drawBoard(); })
         .catch(e => toast(e.message, 'bad'));
     }
-    if (t.id === 'posDate'){ this.pos.date = t.value; return; }
-    if (t.dataset.gb){ (this.pos.gBarber = this.pos.gBarber || {})[Number(t.dataset.gb)] = Number(t.value) || 0; return; }
+    /* Đổi ngày thì khuyến mãi theo thứ và phần "Phục vụ" cũng đổi theo → vẽ lại. */
+    if (t.id === 'posDate'){ this.pos.ngayBu = t.value && t.value !== this.today ? t.value : ''; return this.drawPos(); }
+    if (t.dataset.gb){ this.pos.gBarber[Number(t.dataset.gb)] = Number(t.value) || 0; return this.tixTouch(); }
 
     if (t.dataset.vb) return this.changeBarber(Number(t.dataset.vb), Number(t.value));
     this.bindField(t);
@@ -2409,7 +2548,7 @@ const App = {
       if (f.id === 'loginForm'){
         const r = await API.call('login', {username: v.username.trim(), password: v.password.trim()});
         API.save(r.token, r.user);
-        this.today = '';
+        this.today = ''; this._coMe = false;
         return this.go(this.homeTab());
       }
       if (f.id === 'newCusForm'){
@@ -2449,20 +2588,22 @@ const App = {
       }
       if (f.classList.contains('payAdjEdit')){
         this.data.payroll = await API.call('payroll_adjust_save', {id: Number(f.dataset.id), label: v.label, sign: Number(v.sign),
-                                           qty: Number(v.qty) || 1, rate: Number(String(v.rate).replace(/\D/g, '')),
+                                           qty: this.paySl(v.qty), rate: Number(String(v.rate).replace(/\D/g, '')),
                                            recurring: Number(v.recurring) ? 1 : 0, note: v.note || '', grp: v.grp || ''});
         this.pay.edit = null;
         toast('Đã lưu', 'ok');
-        $('#view').innerHTML = Views.payroll(this.data.payroll, this.pay);
-        return;
+        return this.payVe();
       }
       if (f.id === 'payAdjForm'){
         this.data.payroll = await API.call('payroll_adjust_add', {month: this.data.payroll.month,
                                            barber_id: Number(f.dataset.barber), label: v.label, sign: Number(v.sign),
-                                           qty: Number(v.qty) || 1, rate: Number(String(v.rate).replace(/\D/g, '')),
+                                           qty: this.paySl(v.qty), rate: Number(String(v.rate).replace(/\D/g, '')),
                                            recurring: Number(v.recurring) ? 1 : 0, note: v.note || '', grp: v.grp || ''});
-        toast('Đã thêm', 'ok');
-        $('#view').innerHTML = Views.payroll(this.data.payroll, this.pay);
+        toast('Đã thêm ' + v.label, 'ok');
+        /* Thêm mấy khoản cùng loại liền nhau: giữ mục + nhóm, con trỏ về lại Nội dung. */
+        this.pay.moi = {sign: Number(v.sign), grp: v.grp || ''};
+        this.payVe();
+        if (window.innerWidth >= 900){ const o = document.querySelector('#payAdjForm [name=label]'); if (o) o.focus({preventScroll: true}); }
         return;
       }
       if (f.id === 'kpiForm'){
@@ -2517,6 +2658,7 @@ const App = {
         const loai = (this.ketUi && this.ketUi.mvKind) || 'chi', so = Number(String(v.amount).replace(/\D/g, '')) || 0;
         await API.call('cash_move_add', {kind: loai === 'rut' ? 'rut' : 'move', note: v.note || '',
                                          amount: loai === 'chi' ? -so : so});
+        this.ketUi.mv = null;
         toast(loai === 'rut' ? 'Đã ghi chủ rút ' + tien(so) : 'Đã ghi', 'ok');
         return this.render();
       }
