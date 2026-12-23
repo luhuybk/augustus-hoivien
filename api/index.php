@@ -315,7 +315,7 @@ case 'login': {
   $pass = mhPass((string)inp('password', ''));
   if ($user === '' || $pass === '') out(['ok' => false, 'error' => 'Nhập tên đăng nhập và mật khẩu.'], 400);
 
-  $left = mhLockLeft($user);
+  $left = mhXinThu($user);
   if ($left > 0) out(['ok' => false, 'error' => 'Sai nhiều lần quá. Thử lại sau ' . ceil($left / 60) . ' phút.'], 429);
 
   $st = db()->prepare('SELECT * FROM users WHERE username = ?');
@@ -323,10 +323,18 @@ case 'login': {
   $u = $st->fetch();
   /* Nói rõ hỏng ở đâu. Quán vài người, tên đăng nhập ai cũng biết; còn
      chặn dò thì đã có khoá 5 phút lo. */
-  if (!$u) { mhNoteLoginFail($user); out(['ok' => false, 'error' => 'Không có tài khoản "' . $user . '".'], 401); }
-  if ((int)$u['active'] !== 1) { mhNoteLoginFail($user); out(['ok' => false, 'error' => 'Tài khoản này đang bị tắt. Nhờ chủ quán bật lại.'], 401); }
-  if (!mhVerifyPass($pass, $u['pass_hash'])) { mhNoteLoginFail($user); out(['ok' => false, 'error' => 'Sai mật khẩu.'], 401); }
+  if (!$u) out(['ok' => false, 'error' => 'Không có tài khoản "' . $user . '".'], 401);
+  if ((int)$u['active'] !== 1) out(['ok' => false, 'error' => 'Tài khoản này đang bị tắt. Nhờ chủ quán bật lại.'], 401);
+  if (!mhVerifyPass($pass, $u['pass_hash'])) out(['ok' => false, 'error' => 'Sai mật khẩu.'], 401);
 
+  /* Đúng mật khẩu. Trong lúc dò, chủ có thể vừa đổi mật khẩu hay tắt tài khoản này và đã đá mọi
+     máy đang mở: khoá sổ rồi xem lại lần cuối, không thì máy này lọt vào sau. */
+  db()->beginTransaction();
+  $st = db()->prepare('SELECT pass_hash, active FROM users WHERE id = ?');
+  $st->execute([(int)$u['id']]);
+  $nay = $st->fetch();
+  if (!$nay || (int)$nay['active'] !== 1 || $nay['pass_hash'] !== $u['pass_hash'])
+    out(['ok' => false, 'error' => 'Tài khoản này vừa được đổi. Đăng nhập lại nhé.'], 401);
   mhClearLoginFails($user);
   $token = mhNewSession((int)$u['id']);
   mhAudit((int)$u['id'], 'login');
@@ -357,7 +365,11 @@ case 'change_password': {
   $u = mhRequireOwner();
   $cu  = mhPass((string)inp('old_password', ''));
   $moi = mhPass((string)inp('new_password', ''));
+  /* Cùng trần với lúc đăng nhập: ai cầm được máy chủ quán đang mở sẵn cũng không dò tiếp được */
+  $left = mhXinThu((string)$u['username']);
+  if ($left > 0) out(['ok' => false, 'error' => 'Sai nhiều lần quá. Thử lại sau ' . ceil($left / 60) . ' phút.'], 429);
   if (!mhVerifyPass($cu, $u['pass_hash'])) out(['ok' => false, 'error' => 'Mật khẩu hiện tại không đúng.'], 401);
+  mhClearLoginFails((string)$u['username']);
   if (mb_strlen($moi) < MH_MIN_PASSWORD) out(['ok' => false, 'error' => 'Mật khẩu mới phải từ ' . MH_MIN_PASSWORD . ' ký tự.'], 400);
   db()->prepare('UPDATE users SET pass_hash = ? WHERE id = ?')->execute([mhMakePass($moi), $u['id']]);
   db()->prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?')->execute([$u['id'], $u['token_hash']]);

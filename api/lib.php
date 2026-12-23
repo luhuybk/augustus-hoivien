@@ -571,6 +571,21 @@ function mhRequireOwner(): array {
 
 function mhIsOwner(array $u): bool { return $u['role'] === 'owner'; }
 
+/* Xin một lượt thử mật khẩu. Trả 0 là được thử, và ĐÃ ghi sẵn một lần sai: đúng mật khẩu thì
+   gọi mhClearLoginFails() để xoá, sai thì thôi, khỏi ghi nữa. Đang bị khoá thì trả số giây
+   phải chờ.
+
+   Ghi trước chứ không đợi dò xong: dò mật khẩu cố ý chậm, nên cả chùm yêu cầu bắn cùng lúc
+   đều kịp thấy "chưa sai lần nào" và đều được dò (đo 23/12/2026: bắn 60 lần thì dò thật 21,
+   trong khi trần là 5). Dò thì làm sau khi đã nhả sổ, không thì cả app đứng đợi. */
+function mhXinThu(string $user): int {
+  db()->beginTransaction();
+  $left = mhLockLeft($user);
+  if ($left === 0) mhNoteLoginFail($user);
+  db()->commit();
+  return $left;
+}
+
 /* Sai 5 lần thì khoá 5 phút — kể cả khi mật khẩu ngắn, dò cũng không bõ. */
 function mhLockLeft(string $user): int {
   $st = db()->prepare('SELECT locked_until FROM login_attempts WHERE username = ? AND ip = ?');
