@@ -25,6 +25,17 @@ const soBan = v => Math.max(0, ...(v.items || []).map(i => i.guest || 0));
 const ngay = d => d ? d.slice(8, 10) + '/' + d.slice(5, 7) + '/' + d.slice(0, 4) : '';
 const ngayNgan = d => d ? d.slice(8, 10) + '/' + d.slice(5, 7) : '';
 
+/* Số lượng trà bánh: 2 · 0,5 · 1.200. docSo đọc ngược lại chữ người ta gõ (null = không phải số). */
+const soLg = n => Number(n || 0).toLocaleString('vi-VN', {maximumFractionDigits: 2});
+const soDv = x => soLg(x.qty) + (x.unit ? ' ' + x.unit : '');
+const docSo = s => {
+  s = String(s == null ? '' : s).replace(/\s/g, '');
+  if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(s)) s = s.replace(/\./g, '');
+  s = s.replace(',', '.');
+  return /^(\d+\.?\d*|\.\d+)$/.test(s) ? Math.round(Number(s) * 100) / 100 : null;
+};
+const khoThieu = x => x.state === 'het' || x.state === 'can';
+
 /* Công tắc bật / tắt (khuyến mãi, chương trình quà). */
 const congTac = (act, id, on) => `<button type="button" class="sw${on ? ' on' : ''}" data-act="${act}" data-id="${id}" data-on="${on ? 1 : 0}"
   role="switch" aria-checked="${on ? 'true' : 'false'}" title="${on ? 'Đang bật — bấm để tắt' : 'Đang tắt — bấm để bật'}"><i></i><span>${on ? 'Bật' : 'Tắt'}</span></button>`;
@@ -2257,6 +2268,7 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
         ${muc('go:tiers', '🏅', 'Hạng thành viên', 'Ngưỡng lên hạng, % giảm, quyền lợi')}
         ${muc('go:promos', '🏷', 'Khuyến mãi giảm giá', 'Mức giảm, điều kiện áp dụng — nhân viên xem ở Bảng tin')}
         ${muc('go:tasks', '✅', 'Việc ở tiệm', 'Việc lặp lại (vệ sinh sáng thứ 3…), ai làm, lịch sử, ảnh')}
+        ${muc('go:kho', '🍪', 'Trà bánh mời khách', 'Còn bao nhiêu, món nào cần đặt — quầy cùng cập nhật')}
         ${muc('go:steps', '🥤', 'Quy trình phục vụ', 'Mời nước, bánh, hỏi cảm nhận — bắt buộc trước khi thanh toán; báo cáo')}
         ${muc('go:programs', '🎁', 'Quà theo mốc', 'Mốc quà theo số lần cắt, uốn…')}
         ${muc('go:import', '📥', 'Nhập & đối soát KiotViet', 'Nạp lịch sử, tìm lượt quầy quên ghi hoặc ghi khống')}
@@ -2273,6 +2285,144 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
         ${muc('logout', '⎋', 'Đăng xuất')}
       </div>
     </div>`;
+  },
+
+  /* ---------------- trà bánh mời khách ---------------- */
+
+  /* d = bảng tồn máy chủ trả về. ui = {mo: ô đang mở (mỗi lúc một ô), giu: những
+     món đã nằm ở khung Cần đặt từ lúc mở màn, dong: {id thư mục: 1} đang gập, ls}.
+     Món vừa bấm "Đã đặt" vẫn đứng yên chỗ cũ trong khung (giu): dòng biến mất là
+     các dòng dưới nhảy lên, ngón tay đang bấm tiếp trúng nhầm món khác. */
+  kho(d, ui){
+    const tm = {}; d.groups.forEach(g => { tm[g.id] = g.name; });
+    const can = d.items.filter(x => ui.giu.has(x.id)), con = can.filter(khoThieu);
+    const cho = d.items.filter(x => x.state === 'dat' && !ui.giu.has(x.id));
+    const mo = ui.mo || {}, dem = d.checked;
+    return `<div class="wrap khopg">
+      ${head('Trà bánh mời khách', App.stack.length > 1, `<button class="chip" data-act="reload" title="Tải lại">↻</button>`)}
+      ${d.stale ? `<div class="ketca chua"><div class="grow"><b>Đã ${d.stale} ngày chưa ai đếm lại</b>
+          <div class="dim">Nhìn qua kệ, món nào khác thì sửa số. Đúng hết rồi thì bấm nút này.</div></div>
+          <button class="btn sm" data-act="khoKiem">✓ Số vẫn đúng</button></div>` : ''}
+      ${can.length || cho.length ? `<div class="card">
+        ${can.length ? `<div class="row" style="margin-bottom:10px"><h3 class="grow" style="margin:0">🛒 Cần đặt${con.length ? ` <span class="badge warn">${con.length} món</span>` : ''}</h3>
+            ${con.length ? '<button class="chip" data-act="khoChep">📋 Chép danh sách</button>' : ''}</div>
+          ${can.map(x => this.khoDatRow(x, tm, ui)).join('')}
+          ${con.length > 1 ? `<button class="link" data-act="khoDatHet" style="margin-top:6px">✓ Đã đặt cả ${con.length} món</button>` : ''}` : ''}
+        ${cho.length ? `<h3 style="margin:${can.length ? '18px' : '0'} 0 10px">🚚 Đã đặt, chờ hàng</h3>${cho.map(x => this.khoDatRow(x, tm, ui)).join('')}` : ''}
+      </div>` : d.items.length ? '<p class="note khodu">✓ Chưa món nào cần đặt.</p>' : ''}
+      ${d.groups.length ? `<div class="khogrid">${d.groups.map(g => this.khoThuMuc(g, d, ui)).join('')}</div>
+        ${mo.loai === 'tm' ? this.khoTmForm(d) : '<button class="btn sm" data-act="khoTm">+ Thư mục mới</button>'}
+        ${dem && !d.stale ? `<div class="row khokiem"><span class="grow dim">Cập nhật gần nhất: ${dem.days === 0 ? 'hôm nay' : dem.days === 1 ? 'hôm qua' : dem.days + ' ngày trước'}${dem.by ? ' · ' + esc(dem.by) : ''}</span>
+          <button class="link" data-act="khoKiem">✓ Vừa đếm lại, số đúng hết</button></div>` : ''}`
+      : `<div class="card khotrong"><div class="ic">🍪</div><h3>Chưa có món nào</h3>
+          <p class="dim">Tạo thư mục trước, rồi thêm từng món với số đang còn.<br>Món nào sắp hết, app tự báo "Cần đặt".</p>
+          ${this.khoTmForm(d)}</div>`}
+      <datalist id="khoDv">${['thùng', 'hộp', 'gói', 'bịch', 'chai', 'lon', 'lốc', 'cây', 'hũ', 'kg'].map(x => `<option value="${x}">`).join('')}</datalist>
+    </div>`;
+  },
+
+  /* Một dòng ở khung Cần đặt / Đã đặt, chờ hàng. */
+  khoDatRow(x, tm, ui){
+    const dat = x.state === 'dat', o = x.ordered, mo = ui.mo || {}, vua = dat && ui.giu.has(x.id);
+    const nut = vua ? `<span class="khoxong"><b>✓ Đã đặt</b><button class="link" data-act="khoBoDat" data-id="${x.id}">Hoàn tác</button></span>`
+      : dat ? `<button class="btn sm" data-act="khoHang" data-o="tren" data-id="${x.id}">📦 Hàng về</button>`
+      : x.state === 'du' ? '<span class="badge okb">đủ rồi</span>'
+      : `<button class="btn sm pri" data-act="khoDat" data-id="${x.id}">✓ Đã đặt</button>`;
+    const luc = !dat || vua ? '' : o.days === 0 ? 'đặt hôm nay' : o.days === 1 ? 'đặt hôm qua'
+      : `<span${o.late ? ' class="khotre"' : ''}>đặt ${ngayNgan(o.date)}, ${o.days} ngày rồi</span>`;
+    return `<div class="khorow"><div class="grow"><b>${esc(x.name)}</b> <span class="dim">· ${esc(tm[x.group_id] || '')}</span>
+        <div class="sub">${[x.qty > 0 ? 'còn ' + esc(soDv(x)) : '<b class="khohet">hết rồi</b>', luc, esc(x.note)].filter(Boolean).join(' · ')}</div></div>
+        ${nut}</div>${mo.loai === 'hang' && mo.o === 'tren' && mo.id === x.id ? this.khoHangForm(x) : ''}`;
+  },
+
+  khoThuMuc(g, d, ui){
+    const ds = d.items.filter(x => x.group_id === g.id), con = ds.filter(khoThieu).length;
+    const mo = ui.mo || {}, gap = !!ui.dong[g.id];
+    if (mo.loai === 'tmSua' && mo.id === g.id) return `<div class="card khotm">
+      <form id="khoTmF" class="row" data-id="${g.id}" autocomplete="off"><input class="inp grow" name="name" value="${esc(g.name)}" maxlength="40" required>
+        <button class="btn sm pri" type="submit">Lưu</button><button class="link" type="button" data-act="khoDong">Huỷ</button></form>
+      <div style="margin-top:10px">${ds.length ? '<span class="dim">Muốn xoá thư mục thì chuyển hoặc xoá hết món bên trong trước.</span>'
+        : `<button class="link bad" data-act="khoTmXoa" data-id="${g.id}">Xoá thư mục</button>`}</div></div>`;
+    return `<div class="card khotm">
+      <div class="row"><button class="grow khoten" data-act="khoGap" data-id="${g.id}" aria-expanded="${gap ? 'false' : 'true'}">
+          <b class="khotmten"><i>${gap ? '▸' : '▾'}</i>${esc(g.name)}</b> <span class="dim">${ds.length} món</span>${con ? ` <span class="badge warn">${con} cần đặt</span>` : ''}</button>
+        <button class="chip" data-act="khoTmSua" data-id="${g.id}" title="Đổi tên thư mục" aria-label="Đổi tên thư mục">✎</button></div>
+      ${gap ? '' : `${ds.map(x => this.khoRow(x, d, ui)).join('')}
+        ${mo.loai === 'them' && mo.id === g.id ? this.khoThemForm(g, mo)
+          : `<button class="link khothem" data-act="khoThem" data-id="${g.id}">+ Thêm món</button>`}`}
+    </div>`;
+  },
+
+  /* Một món: bấm tên để sửa, − / + hoặc gõ thẳng số còn lại. */
+  khoRow(x, d, ui){
+    const mo = ui.mo || {}, day = mo.id === x.id;
+    const tt = x.state === 'het' ? '<span class="badge bad">Hết — cần đặt</span>' : x.state === 'can' ? '<span class="badge warn">Cần đặt</span>'
+      : x.state === 'dat' ? `<span class="badge${x.ordered.late ? ' warn' : ''}">🚚 Đã đặt ${ngayNgan(x.ordered.date)}</span>`
+      : `<span class="dim">${x.min > 0 ? `còn ${soLg(x.min)} là báo đặt` : 'hết mới báo đặt'}</span>`;
+    return `<div class="khorow" data-id="${x.id}">
+        <button class="grow khoten" data-act="khoSua" data-id="${x.id}" title="Sửa món này"><b>${esc(x.name)}</b><span class="tt">${tt}</span></button>
+        <div class="stp"><button data-act="khoTru" data-id="${x.id}" aria-label="Bớt 1 ${esc(x.name)}"${x.qty > 0 ? '' : ' disabled'}>−</button>
+          <label><input class="stq" data-id="${x.id}" inputmode="decimal" autocomplete="off" value="${soLg(x.qty)}" aria-label="Số còn lại của ${esc(x.name)}"><small>${esc(x.unit) || '&nbsp;'}</small></label>
+          <button data-act="khoCong" data-id="${x.id}" aria-label="Thêm 1 ${esc(x.name)}">+</button></div>
+      </div>${day && mo.loai === 'sua' ? this.khoSuaForm(x, d, ui) : day && mo.loai === 'hang' && mo.o !== 'tren' ? this.khoHangForm(x) : ''}`;
+  },
+
+  khoHangForm(x){
+    return `<form class="erow khoform" id="khoHangF" data-id="${x.id}" data-from="${x.qty}" autocomplete="off">
+      <label>${esc(x.name)}: vừa về thêm bao nhiêu${x.unit ? ' ' + esc(x.unit) : ''}?</label>
+      <div class="row"><input class="grow" name="add" inputmode="decimal" value="${x.last_in > 0 ? soLg(x.last_in) : ''}" placeholder="vd. 3" required>
+        <button class="btn sm pri" type="submit">Cộng vào tồn</button><button class="link" type="button" data-act="khoDong">Huỷ</button></div>
+      <div class="dim" style="margin-top:6px">Đang ghi còn ${esc(soDv(x))} — app tự cộng thêm số vừa về.</div></form>`;
+  },
+
+  /* Thêm nhiều món liền nhau: xong một món ô vẫn mở, giữ đơn vị và mức báo vừa gõ. */
+  khoThemForm(g, mo){
+    return `<form class="erow khoform" id="khoThemF" data-id="${g.id}" autocomplete="off">
+      <label>Tên món</label><input name="name" maxlength="80" placeholder="vd. Bánh quy bơ" required>
+      <div class="grid2">
+        <div><label>Đang còn</label><input name="qty" inputmode="decimal" placeholder="vd. 2" required></div>
+        <div><label>Đơn vị</label><input name="unit" list="khoDv" value="${esc(mo.unit || '')}" maxlength="20" placeholder="thùng"></div>
+        <div><label>Còn mấy là báo đặt</label><input name="min" inputmode="decimal" value="${esc(mo.min === undefined ? '1' : mo.min)}" required></div>
+        <div><label>Đặt ở đâu (nếu có)</label><input name="note" maxlength="200" placeholder="vd. chị Hoa"></div>
+      </div>
+      <div class="row" style="margin-top:10px"><button class="btn sm pri" type="submit">Thêm món</button>
+        <button class="link" type="button" data-act="khoDong">Xong</button></div></form>`;
+  },
+
+  khoSuaForm(x, d, ui){
+    const nut = (act, chu, them) => `<button type="button" class="btn sm" data-act="${act}" data-id="${x.id}"${them || ''}>${chu}</button>`;
+    return `<form class="erow khoform" id="khoSuaF" data-id="${x.id}" autocomplete="off">
+      <div class="khonut">${x.state === 'dat' ? nut('khoHang', '📦 Hàng về') + nut('khoBoDat', 'Bỏ dấu đã đặt')
+        : (x.want ? nut('khoCan', 'Bỏ báo cần đặt', ' data-on="0"') : x.state === 'du' ? nut('khoCan', '🛒 Báo cần đặt', ' data-on="1"') : '')
+          + nut('khoDat', '✓ Đã đặt') + nut('khoHang', '📦 Hàng về')}</div>
+      <label>Tên món</label><input name="name" value="${esc(x.name)}" maxlength="80" required>
+      <div class="grid2">
+        <div><label>Còn mấy là báo đặt</label><input name="min" inputmode="decimal" value="${soLg(x.min)}" required></div>
+        <div><label>Đơn vị</label><input name="unit" list="khoDv" value="${esc(x.unit)}" maxlength="20" placeholder="thùng"></div>
+        <div><label>Đặt ở đâu (nếu có)</label><input name="note" value="${esc(x.note)}" maxlength="200" placeholder="vd. chị Hoa"></div>
+        <div><label>Thư mục</label><select name="group_id">${d.groups.map(g => `<option value="${g.id}"${g.id === x.group_id ? ' selected' : ''}>${esc(g.name)}</option>`).join('')}</select></div>
+      </div>
+      <div class="row" style="margin-top:10px"><button class="btn sm pri" type="submit">Lưu</button>
+        <button class="link" type="button" data-act="khoDong">Đóng</button><span class="grow"></span>
+        ${x.can_del ? `<button class="link bad" type="button" data-act="khoXoa" data-id="${x.id}">Xoá món</button>` : ''}</div>
+      <div id="khoLs">${this.khoLichSu(x, ui.ls)}</div></form>`;
+  },
+
+  khoLichSu(x, ls){
+    if (!ls || ls.id !== x.id) return '';
+    const viec = l => ({them: 'Thêm món, đang còn ' + soLg(l.to), dem: 'Sửa số: ' + soLg(l.from) + ' → ' + soLg(l.to),
+      ve: 'Hàng về +' + soLg(l.to - l.from) + ', còn ' + soLg(l.to), dat: 'Bấm đã đặt', bo_dat: 'Bỏ dấu đã đặt',
+      can: 'Báo cần đặt', bo_can: 'Bỏ báo cần đặt'})[l.kind] || l.kind;
+    return `<div class="khols">${ls.used > 0 && ls.days > 2 ? `<div class="khodung">${ls.days} ngày qua dùng khoảng <b>${esc(soDv({qty: ls.used, unit: x.unit}))}</b></div>` : ''}
+      ${ls.rows.map(l => `<div class="kd"><span>${esc(viec(l))}</span><span class="dim num">${esc(l.time)}${l.by ? ' · ' + esc(l.by) : ''}</span></div>`).join('')}</div>`;
+  },
+
+  khoTmForm(d){
+    const co = new Set(d.groups.map(g => App.fold(g.name)));
+    const goi = ['Bánh mời', 'Trà', 'Nước', 'Cà phê', 'Kẹo'].filter(t => !co.has(App.fold(t)));
+    return `<div class="khotmmoi">${goi.length ? `<div class="mvgoi">${goi.map(t => `<button class="chip big" data-act="khoGoiY" data-n="${t}">+ ${t}</button>`).join('')}</div>` : ''}
+      <form id="khoTmF" class="row" autocomplete="off"><input class="inp grow" name="name" maxlength="40" placeholder="${goi.length ? 'hoặc gõ tên thư mục khác' : 'Tên thư mục'}" required>
+        <button class="btn sm pri" type="submit">Tạo</button>${d.groups.length ? '<button class="link" type="button" data-act="khoDong">Huỷ</button>' : ''}</form></div>`;
   },
 
   /* ---------------- quy trình phục vụ (chủ) ---------------- */
@@ -2473,6 +2623,15 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
         if (!d.last_backup || !d.last_backup.ok || d.last_backup.error || Date.now() / 1000 - d.last_backup.at > 36 * 3600)
           a.push(['go:backup', '', '💾', `${!d.last_backup ? 'Chưa sao lưu dữ liệu lần nào' : d.last_backup.error ? 'Sao lưu gần nhất bị lỗi: ' + esc(d.last_backup.error) : 'Đã hơn 1 ngày chưa sao lưu'} — bấm để xem`, true]);
         if (d.reports_open) a.push(['tab', 'bills', '📣', `${d.reports_open} báo sai hoá đơn chờ xử lý`, true]);
+        if (d.stock){
+          const k = d.stock, tre = k.late.length ? `${k.late.length} món đặt đã lâu chưa về` : '';
+          if (k.need.length) a.push(['go:kho', '', '🛒', `Cần đặt ${k.need.length} món trà bánh: ` + k.need.slice(0, 3).map(x => esc(x.name) + (x.qty > 0 ? ' còn ' + esc(soDv(x)) : ' hết')).join(', ')
+            + (k.need.length > 3 ? '…' : '') + (tre ? ' · ' + tre : ''), true]);
+          else if (tre) a.push(['go:kho', '', '🚚', `Trà bánh: ${tre} (${k.late.slice(0, 3).map(esc).join(', ')}${k.late.length > 3 ? '…' : ''})`, true]);
+          else if (k.stale) a.push(['go:kho', '', '🍪', `Trà bánh: ${k.stale} ngày rồi chưa ai đếm lại`, true]);
+          else a.push(['go:kho', '', '🍪', !k.items ? 'Trà bánh mời khách: thêm món vào đây, sắp hết app nhắc đặt'
+            : 'Trà bánh: còn đủ' + (k.waiting ? ` · ${k.waiting} món đang chờ hàng` : '')]);
+        }
         if (d.tasks_week && d.tasks_week.missed.length) a.push(['go:tasks', '', '✅', `Tuần này bỏ lỡ ${d.tasks_week.missed.length} việc: `
           + d.tasks_week.missed.slice(0, 4).map(m => esc(m.title) + ' ' + thuCua(m.due)).join(', ') + (d.tasks_week.missed.length > 4 ? '…' : ''), true]);
         else if (d.tasks_week && d.tasks_week.total) a.push(['go:tasks', '', '✅', `Việc tuần này: xong ${d.tasks_week.done}/${d.tasks_week.total}`]);
@@ -3056,6 +3215,8 @@ define('MH_BACKUP_PASS', 'mật khẩu mở tệp — ghi ra giấy');</pre></li
       shift_close: 'Chốt ca (theo ngày cũ)', drawer_open: 'Nhận ca', drawer_close: 'Chốt ca', drawer_rut: 'Rút két', cash_adjust: 'Chỉnh tiền đầu ca', cash_withdraw: 'Chủ rút tiền giữa ca', cash_move: 'Tiền ngoài luồng', cash_move_del: 'Xoá tiền ngoài luồng', visit_barber: 'Đổi thợ',
       task_save: 'Đặt việc', task_del: 'Xoá việc', task_done: '✅ Làm xong việc', task_undo: 'Bỏ đánh dấu việc',
       notice_save: '📢 Đăng thông báo', notice_del: 'Xoá thông báo',
+      stock_add: '🍪 Thêm món trà bánh', stock_edit: 'Sửa món trà bánh', stock_del: 'Xoá món trà bánh', stock_group: 'Thư mục trà bánh',
+      stock_order: '🛒 Đã đặt trà bánh', stock_unorder: 'Bỏ dấu đã đặt trà bánh', stock_in: '📦 Hàng trà bánh về',
       clock_in: '⏱ Vào ca', clock_out: '⏱ Ra ca', cc_edit: 'Sửa giờ công', cc_del: 'Xoá ca chấm công', cc_place: 'Đặt vị trí tiệm'};
     return `<div class="wrap">
       ${head('Nhật ký', true)}
