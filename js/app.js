@@ -36,7 +36,7 @@ const App = {
   /* Bảng tin: thông báo đang sửa, việc đang mở / bước đã tick / ảnh vừa chụp. */
   boardUi: {ntEdit: null, tkNew: false, tkOpen: '', tkSteps: {}, tkPhoto: {}, tkNote: {}},
   taskUi: {tkEdit: null},
-  badge: {notices: 0, tasks: 0},
+  badge: {notices: 0, tasks: 0, stock: 0, stale: 0},
   tierDisc: true,
   /* Hoá đơn lưu trên máy lúc mất mạng, chờ gửi — xem queueFlush. */
   queue: [],
@@ -73,8 +73,10 @@ const App = {
     document.addEventListener('change', e => this.onChange(e));
     document.addEventListener('keydown', e => this.onKey(e));
     /* Ô tiền vừa được điền sẵn theo khoản cũ: bấm vào là bôi đen, gõ số mới đè lên chứ không nối đuôi. */
-    document.addEventListener('focusin', e => { const t = e.target; if (t.name === 'rate' && t.form && t.form.dataset.goi) t.select(); });
-    document.addEventListener('pointerdown', e => { const h = e.target.closest && e.target.closest('.dragh'); if (h) this.payDrag(e, h); });
+    document.addEventListener('focusin', e => { const t = e.target; if ((t.name === 'rate' && t.form && t.form.dataset.goi) || t.classList.contains('stq')) t.select(); });
+    document.addEventListener('focusout', e => { if (e.target.classList.contains('stq')) this.khoGo(e.target); });
+    document.addEventListener('pointerdown', e => { const h = e.target.closest && e.target.closest('.dragh'); if (h) this.payDrag(e, h); this._dangNhan = Date.now(); });
+    ['pointerup', 'pointercancel'].forEach(k => document.addEventListener(k, () => setTimeout(() => { this._dangNhan = 0; }, 0)));
     /* Kéo cửa sổ hẹp lại / rộng ra thì đổi giữa chia đôi và một cột. */
     let rz;
     window.addEventListener('resize', () => {
@@ -102,6 +104,8 @@ const App = {
     /* Màn bán hàng đang mở: 20 giây hỏi một lần phiếu ở máy khác (chủ mở
        phiếu trên điện thoại, quầy thấy ngay). */
     setInterval(() => { if (!document.hidden && this.cur.name === 'pos' && this.today) this.tixPull(true); }, 20000);
+    /* Màn Trà bánh để mở ở quầy: chủ vừa đánh dấu đã đặt thì quầy cũng thấy. */
+    setInterval(() => { if (!document.hidden) this.khoLai(); }, 30000);
     /* Service worker giữ sẵn trang + css/js trên máy: mất mạng mà lỡ tải lại
        trang thì app vẫn mở được để tính tiền. Chỉ bật trên máy chủ thật. */
     if ('serviceWorker' in navigator && location.protocol === 'https:')
@@ -110,7 +114,7 @@ const App = {
     /* Máy quầy mở cả ngày: vài phút hỏi một lần có thông báo / việc mới không.
        Mở lại app sau một lúc cất đi cũng hỏi — sang ngày mới thì biết ngay. */
     setInterval(() => { if (!document.hidden) this.badgeRefresh(true); }, 3 * 60 * 1000);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) this.badgeRefresh(); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden){ this.badgeRefresh(); this.khoLai(); } });
     this.go(this.homeTab());
   },
 
@@ -148,26 +152,32 @@ const App = {
     if (API.isStaff()) return [['cc', '⏱', 'Chấm công'], ['more', '☰', 'Khác']];
     return API.isOwner()
       ? [['pos', '💳', 'Bán hàng'], ['sched', '📅', 'Lịch hẹn'], ['customers', '👥', 'Khách'], ['day', '📋', 'Sổ ngày'], ['ket', '💵', 'Két'], ['cc', '⏱', 'Chấm công'], ['bills', '🧾', 'Hoá đơn'],
-         ['board', '📢', 'Bảng tin'], ['dash', '📊', 'Tổng quan'], ['payroll', '💰', 'Lương'], ['more', '⚙︎', 'Thiết lập']]
-      : [['pos', '💳', 'Bán hàng'], ['ket', '💵', 'Két'], ['cc', '⏱', 'Chấm công'], ['sched', '📅', 'Lịch hẹn'], ['board', '📢', 'Bảng tin'], ['lookup', '🔎', 'Tra khách'], ['day', '📋', 'Báo cáo'], ['more', '☰', 'Khác']];
+         ['board', '📢', 'Bảng tin'], ['kho', '🍪', 'Trà bánh', 'tpc'], ['dash', '📊', 'Tổng quan'], ['payroll', '💰', 'Lương'], ['more', '⚙︎', 'Thiết lập']]
+      : [['pos', '💳', 'Bán hàng'], ['ket', '💵', 'Két'], ['cc', '⏱', 'Chấm công'], ['sched', '📅', 'Lịch hẹn'], ['board', '📢', 'Bảng tin'], ['kho', '🍪', 'Trà bánh'], ['lookup', '🔎', 'Tra khách'], ['day', '📋', 'Báo cáo'], ['more', '☰', 'Khác']];
   },
 
   /* Tên quán và gợi ý phím tắt chỉ hiện khi thanh tab thành thanh bên
      trái trên máy tính (CSS ẩn đi trên điện thoại). Tab Bảng tin có chấm:
-     đỏ = thông báo chưa đọc, vàng = việc của mình hôm nay còn lại. */
-  tabNgan: {pos: 'Bán', sched: 'Lịch', customers: 'Khách', day: 'Sổ', ket: 'Két', cc: 'Công', bills: 'HĐ', board: 'Tin', dash: 'Tổng', payroll: 'Lương', more: 'Cài'},
+     đỏ = thông báo chưa đọc, vàng = việc của mình hôm nay còn lại. Trà bánh:
+     số món cần đặt, "!" = lâu rồi chưa ai đếm lại. Thanh dưới trên điện thoại
+     của chủ đã kín nên mục Trà bánh chỉ có trên máy tính (tpc); điện thoại vào
+     từ Tổng quan, và chấm nhắc cũng nằm ở đó (tmob). */
+  tabNgan: {pos: 'Bán', sched: 'Lịch', customers: 'Khách', day: 'Sổ', ket: 'Két', cc: 'Công', bills: 'HĐ', board: 'Tin', kho: 'Bánh', dash: 'Tổng', payroll: 'Lương', more: 'Cài', lookup: 'Tra'},
+  tabNganQuay: {day: 'B.cáo', more: 'Khác'},          // quầy gọi hai mục này bằng tên khác
 
   drawTabs(){
     const tabs = $('#tabs');
     if (!tabs || tabs.hidden) return;
     const root = this.stack[0].name, b = this.badge;
-    const cham = id => id !== 'board' ? '' : b.notices ? `<i class="tdot">${b.notices}</i>` : b.tasks ? `<i class="tdot warn">${b.tasks}</i>` : '';
+    const kho = b.stock || (b.stale ? '!' : '');
+    const cham = id => id === 'board' ? (b.notices ? `<i class="tdot">${b.notices}</i>` : b.tasks ? `<i class="tdot warn">${b.tasks}</i>` : '')
+      : kho && (id === 'kho' || id === 'dash') ? `<i class="tdot warn${id === 'dash' ? ' tmob' : ''}">${kho}</i>` : '';
     const ds = this.tabs();
     tabs.classList.toggle('many', ds.length > 8);
     tabs.innerHTML = `<div class="brand"><b>✂︎ Hội viên</b><small>${esc(this.shop)}</small></div>`
       /* Nhiều tab trên điện thoại: hiện tên ngắn (CSS chọn), máy tính vẫn tên đủ. */
-      + ds.map(([id, ic, ten]) => { const ngan = this.tabNgan[id] || ten;
-      return `<button data-act="tab" data-id="${id}" class="${root === id ? 'on' : ''}" title="${esc(ten)}"><span>${ic}${cham(id)}</span><em class="tfull">${ten}</em><em class="tshort">${ngan}</em></button>`; }).join('')
+      + ds.map(([id, ic, ten, chi]) => { const ngan = (!API.isOwner() && this.tabNganQuay[id]) || this.tabNgan[id] || ten;
+      return `<button data-act="tab" data-id="${id}" class="${root === id ? 'on' : ''}${chi ? ' ' + chi : ''}" title="${esc(ten)}"><span>${ic}${cham(id)}</span><em class="tfull">${ten}</em><em class="tshort">${ngan}</em></button>`; }).join('')
       + `<div class="hint"><kbd>/</kbd> tìm khách<br><kbd>Esc</kbd> đóng thẻ</div>`;
   },
 
@@ -179,7 +189,7 @@ const App = {
     try{ r = await API.call('board_count'); }catch(e){ return; }
     this.setToday(r.today);
     const cu = this.badge.notices;
-    this.badge = {notices: r.notices, tasks: r.tasks};
+    this.badge = {notices: r.notices, tasks: r.tasks, stock: r.stock, stale: r.stock_stale};
     this.drawTabs();
     if (cu !== r.notices) this.noticeBarSync();
   },
@@ -381,6 +391,13 @@ const App = {
         break;
       case 'ketDone': view.innerHTML = Views.ketDone(this.gcRes); break;
       case 'cc': await this.ccLoad(); break;
+      case 'kho':
+        await this.khoGoi('stock', {});
+        /* Mới vào màn: chưa ô nào mở. Bấm ↻ thì giữ ô đang gõ dở, chỉ xếp lại khung Cần đặt. */
+        if (!this.khoUi || this.khoUi.s !== s) this.khoUi = {s, mo: null, ls: null, dong: this.khoDaGap()};
+        Object.assign(this.khoUi, {giu: new Set(), neo: 0});
+        this.khoVe();
+        break;
       case 'ketBb':
         view.innerHTML = Views.ketBb(await API.call('drawer_get', {id: s.id}));
         break;
@@ -1514,10 +1531,18 @@ const App = {
   /* ---------------- bấm ---------------- */
 
   async onClick(e){
+    /* Đang gõ số tồn. Bấm vào chính ô đó: bôi đen để gõ đè. Bấm chỗ khác: iPhone, iPad
+       không tự rời ô, nên cho rời luôn để số vừa gõ được lưu trước rồi mới làm việc kia. */
+    const go = document.activeElement;
+    if (go && go.classList.contains('stq')){
+      if (e.target === go) go.setSelectionRange(0, 99);
+      else if (!go.closest('label').contains(e.target)) go.blur();
+    }
     const el = e.target.closest('[data-act]');
     if (!el) return;
     const act = el.dataset.act;
     const id = Number(el.dataset.id);
+    this._bamLuc = Date.now();
 
     if (act === 'tab')    return this.go(el.dataset.id);
     if (act === 'back')   return this.back();
@@ -2157,6 +2182,70 @@ const App = {
         case 'ntNew':    this.boardUi.ntEdit = 0; return this.drawBoard();
         case 'ntEdit':   this.boardUi.ntEdit = id; return this.drawBoard();
         case 'ntCancel': this.boardUi.ntEdit = null; return this.drawBoard();
+        /* ----- trà bánh mời khách ----- */
+        case 'khoTru':  return this.khoBam(id, -1);
+        case 'khoCong': return this.khoBam(id, 1);
+        case 'khoSua': {
+          const mo = this.khoUi.mo;
+          if (mo && mo.loai === 'sua' && mo.id === id) return this.khoMo(null);
+          this.khoMo({loai: 'sua', id});
+          return this.khoLichSu(id);
+        }
+        case 'khoHang':  return this.khoMo({loai: 'hang', id, o: el.dataset.o});
+        case 'khoThem':  return this.khoMo({loai: 'them', id});
+        case 'khoTm':    return this.khoMo({loai: 'tm'});
+        case 'khoTmSua': return this.khoMo({loai: 'tmSua', id});
+        case 'khoDong':  return this.khoMo(null);
+        case 'khoGap': {
+          const g = this.khoUi.dong;
+          if (g[id]) delete g[id]; else g[id] = 1;
+          try{ localStorage.setItem('memberhub.khogap', JSON.stringify(g)); }catch(err){}
+          return this.khoMo(null);
+        }
+        case 'khoDat': case 'khoBoDat':
+          el.disabled = true;
+          return await this.khoDat([id], act === 'khoDat' ? 1 : 0);
+        case 'khoDatHet': {
+          const ids = this.data.kho.items.filter(khoThieu).map(x => x.id);
+          if (!this.hoiLai(el, `Chắc đã đặt đủ ${ids.length} món? Bấm lần nữa`)) return;
+          el.disabled = true;
+          return await this.khoDat(ids, 1);
+        }
+        case 'khoCan':
+          el.disabled = true;
+          await this.khoGoi('stock_want', {id, on: Number(el.dataset.on)});
+          return this.khoMo(null);
+        case 'khoKiem':
+          el.disabled = true;
+          await this.khoGoi('stock_checked', {});
+          toast('Đã ghi: vừa đếm lại hết', 'ok');
+          return this.khoVe();
+        case 'khoGoiY': {
+          el.disabled = true;
+          const r = await this.khoGoi('stock_group_save', {name: el.dataset.n});
+          return this.khoMo({loai: 'them', id: r.id});
+        }
+        case 'khoXoa': {
+          if (!this.hoiLai(el, 'Xoá hẳn món này?')) return;
+          el.disabled = true;
+          await this.khoGoi('stock_del', {id});
+          toast('Đã xoá món', 'ok');
+          return this.khoMo(null);
+        }
+        case 'khoTmXoa': {
+          if (!this.hoiLai(el, 'Xoá thư mục này?')) return;
+          el.disabled = true;
+          await this.khoGoi('stock_group_del', {id});
+          toast('Đã xoá thư mục', 'ok');
+          return this.khoMo(null);
+        }
+        case 'khoChep': {
+          const ds = this.data.kho.items.filter(khoThieu);
+          const chu = `Trà bánh cần đặt (${ngayNgan(this.today)}):\n`
+            + ds.map(x => `- ${x.name}: ${x.qty > 0 ? 'còn ' + soDv(x) : 'hết'}${x.note ? ' (' + x.note + ')' : ''}`).join('\n');
+          try{ await navigator.clipboard.writeText(chu); }catch(err){ return toast('Máy này không cho chép — chụp màn hình giúp nhé.', 'bad'); }
+          return toast('Đã chép, dán vào Zalo là gửi được', 'ok');
+        }
         case 'ntDel': {
           if (!this.hoiLai(el, 'Xoá thật?')) return;
           this.data.board.notices = (await API.call('notice_del', {id})).notices;
@@ -2280,6 +2369,180 @@ const App = {
     $('#view').innerHTML = Views.importView(st);
   },
 
+  /* ---------------- trà bánh mời khách ---------------- */
+
+  khoQ: {},          /* theo món: {bay: đang gửi, cho: chờ gửi, chay} */
+  khoUi: null,
+
+  khoMon(id){ return this.data.kho.items.find(x => x.id === id); },
+  khoTron: n => Math.round(n * 100) / 100,
+
+  /* Mọi lệnh của màn này đi nối đuôi nhau. Câu trả lời nào cũng mang cả bảng
+     tồn, để chạy song song thì câu về sau có khi lại là bảng cũ hơn. */
+  khoGoi(act, lay){
+    const p = (this._khoHang || Promise.resolve()).then(() => API.call(act, typeof lay === 'function' ? lay() : lay));
+    this._khoHang = p.catch(() => {});
+    return p.then(r => { if (r.stock) this.khoNhan(r.stock); return r; }, e => {
+      if (e.data && e.data.stock){ this.khoNhan(e.data.stock); if (this.cur.name === 'kho') this.khoVe(); }
+      throw e;
+    });
+  },
+
+  khoNhan(d){
+    this.data.kho = d;
+    Object.assign(this.badge, {stock: d.items.filter(khoThieu).length, stale: d.stale});
+    this.drawTabs();
+  },
+
+  /* Số đang hiện = số trong sổ + thao tác đang gửi + thao tác chờ gửi. */
+  khoSo(x){
+    const q = this.khoQ[x.id];
+    const cong = (so, t) => !t ? so : t.qty !== undefined ? t.qty : Math.max(0, this.khoTron(so + t.delta));
+    return q ? cong(cong(x.qty, q.bay), q.cho) : x.qty;
+  },
+
+  khoBam(id, d){
+    const x = this.khoMon(id);
+    if (!x) return this.khoVe();               // máy khác vừa xoá món này
+    const so = this.khoSo(x), moi = Math.max(0, this.khoTron(so + d));
+    /* Món đang chờ hàng mà bấm + vượt mức lúc đặt thì thường là hàng về: hỏi về
+       bao nhiêu để cộng một lần, lỡ tay cũng không mất dấu "đã đặt". */
+    if (d > 0 && x.ordered && moi > x.ordered.mark) return this.khoMo({loai: 'hang', id});
+    if (moi !== so) this.khoXep(id, {delta: this.khoTron(moi - so)});
+  },
+
+  /* Gõ thẳng con số vừa đếm, rời ô là lưu. Không dùng sự kiện "change": màn hình
+     tự vẽ lại giữa lúc đang gõ thì ô mới không còn được tính là "có sửa". */
+  khoGo(o){
+    if (this._khoDangVe) return;
+    const id = Number(o.dataset.id), x = this.khoMon(id), so = docSo(o.value);
+    if (!x) return this.khoVeSau();
+    if (so !== null && so <= 99999) return so === this.khoSo(x) ? this.khoHienSo(id) : this.khoXep(id, {qty: so});
+    toast('Gõ số còn lại, vd. 2 hoặc 0,5.', 'bad');
+    this.khoHienSo(id);
+  },
+
+  /* Con số đổi ngay trên màn hình; lần bấm đầu gửi luôn, bấm tiếp thì gom lại gửi sau. */
+  khoXep(id, viec){
+    const q = this.khoQ[id] || (this.khoQ[id] = {bay: null, cho: null, chay: false}), c = q.cho;
+    q.cho = viec.qty !== undefined || !c ? viec
+      : c.qty !== undefined ? {qty: Math.max(0, this.khoTron(c.qty + viec.delta))} : {delta: this.khoTron(c.delta + viec.delta)};
+    this.khoUi.neo = id;
+    this.khoHienSo(id);
+    if (!q.chay) this.khoGui(id);
+  },
+
+  async khoGui(id){
+    const q = this.khoQ[id];
+    q.chay = true;
+    try{
+      while (q.cho && q.cho.delta !== 0){
+        const r = await this.khoGoi('stock_qty', () => { q.bay = q.cho; q.cho = null; return Object.assign({id}, q.bay); });
+        q.bay = null;
+        if (r.arrived) toast('Số tồn tăng lên: app hiểu là hàng đã về, gỡ dấu nhắc', 'ok');
+      }
+    }catch(e){
+      /* Không chắc đã ghi hay chưa: bỏ phần đang chờ, hỏi lại con số thật. */
+      q.bay = null;
+      toast(e.message, 'bad');
+      setTimeout(() => this.khoLai(true), 0);
+    }
+    q.cho = null; q.chay = false;
+    this.khoVeSau();
+  },
+
+  khoHienSo(id){
+    const so = this.khoSo(this.khoMon(id));
+    document.querySelectorAll(`.stq[data-id="${id}"]`).forEach(o => { o.value = soLg(so); o.closest('.stp').querySelector('[data-act=khoTru]').disabled = so <= 0; });
+  },
+
+  /* Vẽ lại khi tay đã ngơi: đang bấm − liên tục mà thay nút là mất một nhịp bấm. */
+  khoVeSau(){
+    clearTimeout(this._khoT);
+    this._khoT = setTimeout(() => {
+      if (this.cur.name !== 'kho' || !API.token) return;
+      if (this._dangNhan && Date.now() - this._dangNhan < 2000) return this.khoVeSau();
+      this.khoVe();
+    }, 450);
+  },
+
+  /* boGo: vừa lưu xong nên bỏ chữ trong ô; bình thường thì giữ nguyên chữ đang gõ dở. */
+  khoVe(boGo){
+    clearTimeout(this._khoT);
+    const v = $('#view'), ui = this.khoUi, y = window.scrollY, o = document.activeElement;
+    const d = Object.assign({}, this.data.kho, {items: this.data.kho.items.map(x => this.khoQ[x.id] ? Object.assign({}, x, {qty: this.khoSo(x)}) : x)});
+    d.items.filter(khoThieu).forEach(x => ui.giu.add(x.id));
+
+    const ten = x => x.classList.contains('stq') ? `.stq[data-id="${x.dataset.id}"]`
+      : x.form && x.form.id && x.name ? `#${x.form.id}${x.form.dataset.id ? `[data-id="${x.form.dataset.id}"]` : ''} [name="${x.name}"]` : '';
+    const giu = boGo ? [] : [...v.querySelectorAll('form [name]')].map(x => [ten(x), x.value]);
+    const dang = !boGo && o && v.contains(o) && o.tagName === 'INPUT' && ten(o) ? [ten(o), o.value, o.selectionStart, o.selectionEnd] : null;
+    /* Món vừa bấm nằm yên dưới ngón tay dù khung Cần đặt ở trên dài ra. */
+    const neo = () => ui.neo ? v.querySelector(`.khorow[data-id="${ui.neo}"]`) : null;
+    const top = b => b ? b.getBoundingClientRect().top : null, y0 = top(neo());
+
+    this._khoDangVe = true;                    // gỡ ô đang gõ ra khỏi trang cũng bắn "rời ô" — bỏ qua
+    v.innerHTML = Views.kho(d, ui);
+    this._khoDangVe = false;
+    /* Ô đang mở không còn chỗ hiện (máy khác xoá món, hoặc vừa ghi hàng về rồi) thì coi như đã đóng. */
+    if (ui.mo && !v.querySelector('.khoform, #khoTmF')) ui.mo = null;
+    giu.forEach(([k, chu]) => { const x = v.querySelector(k); if (x) x.value = chu; });
+    const x = dang && v.querySelector(dang[0]);
+    if (x){ x.focus({preventScroll: true}); x.value = dang[1]; try{ x.setSelectionRange(dang[2], dang[3]); }catch(e){} }
+    window.scrollTo(0, y);
+    const y1 = top(neo());
+    if (y0 !== null && y1 !== null && y0 < window.innerHeight) window.scrollBy(0, y1 - y0);
+  },
+
+  /* Mỗi lúc chỉ mở một ô. go: tên ô để con trỏ nhảy vào. */
+  khoMo(mo, go){
+    this.khoUi.mo = mo;
+    this.khoUi.neo = mo && /^(sua|hang)$/.test(mo.loai) && mo.o !== 'tren' ? mo.id : 0;
+    this.khoVe(true);
+    const f = mo && document.querySelector('#view .khoform, #view #khoTmF');
+    if (!f) return;
+    const o = f.querySelector(`[name="${go || (mo.loai === 'hang' ? 'add' : 'name')}"]`);
+    /* Mở ô sửa trên điện thoại thì đừng bật bàn phím: thường chỉ để bấm nút hay xem lịch sử. */
+    if (o && (mo.loai !== 'sua' || go)){ o.focus({preventScroll: true}); if (o.value) o.select(); }
+    f.scrollIntoView({block: 'nearest'});
+  },
+
+  /* Máy khác sửa thì máy này thấy sau tối đa 30 giây. Đang gõ hay đang mở ô nào thì
+     thôi; bỏ yên hơn một phút thì vẫn tải (chữ gõ dở còn nguyên) và xếp lại khung Cần
+     đặt cho gọn. Riêng ô Hàng về không tải: "đang ghi còn 2" phải là số người bấm đã
+     thấy, máy kia vừa ghi chuyến hàng đó rồi thì máy chủ mới chặn được cộng hai lần. */
+  async khoLai(ep){
+    if (this.cur.name !== 'kho' || !this.data.kho || !this.khoUi || !API.token) return;
+    const o = document.activeElement, mo = this.khoUi.mo, yen = Date.now() - (this._bamLuc || 0) > 60000;
+    const ban = mo || (o && /^(INPUT|TEXTAREA|SELECT)$/.test(o.tagName));
+    if (!ep && ((ban && !yen) || (mo && mo.loai === 'hang') || Object.values(this.khoQ).some(q => q.chay))) return;
+    const cu = JSON.stringify(this.data.kho);
+    try{ await this.khoGoi('stock', {}); }catch(e){ return this.khoVeSau(); }
+    if (this.cur.name !== 'kho') return;
+    const nghi = yen && this.khoUi.giu.size > this.data.kho.items.filter(khoThieu).length;
+    if (nghi) this.khoUi.giu = new Set();
+    if (ep || nghi || JSON.stringify(this.data.kho) !== cu) this.khoVeSau();
+  },
+
+  async khoLichSu(id){
+    let r;
+    try{ r = await API.call('stock_log', {id}); }catch(e){ return; }
+    if (!this.khoUi) return;
+    this.khoUi.ls = r;
+    const o = $('#khoLs'), mo = this.khoUi.mo;
+    if (o && mo && mo.loai === 'sua' && mo.id === id) o.innerHTML = Views.khoLichSu(this.khoMon(id), r);
+  },
+
+  async khoDat(ids, on){
+    await this.khoGoi('stock_order', {ids, on});
+    if (this.khoUi.mo && ids.includes(this.khoUi.mo.id)) this.khoUi.mo = null;
+    this.khoUi.neo = 0;
+    this.khoVe();
+  },
+
+  /* Thư mục nào đang gập thì nhớ trên máy này. */
+  khoDaGap(){ try{ return JSON.parse(localStorage.getItem('memberhub.khogap')) || {}; }catch(e){ return {}; } },
+
   /* ---------------- phím tắt (máy tính) ---------------- */
 
   onKey(e){
@@ -2289,6 +2552,7 @@ const App = {
       if (o){ e.preventDefault(); o.focus(); o.select(); }
       return;
     }
+    if (e.key === 'Enter' && dangGo && e.target.classList.contains('stq')){ e.preventDefault(); return e.target.blur(); }
     if (e.key === 'Escape' && this.cur.name === 'card' && API.token){
       e.preventDefault();
       if (document.activeElement) document.activeElement.blur();
@@ -2300,6 +2564,7 @@ const App = {
 
   onInput(e){
     const t = e.target;
+    this._bamLuc = Date.now();
     if (t.id === 'tkNote'){ this.boardUi.tkNote[t.dataset.k] = t.value; return; }
     if (t.id === 'q'){
       this.look.q = t.value;
@@ -2684,6 +2949,26 @@ const App = {
                                   new_only: v.new_only ? 1 : 0, once_per: v.once_per ? 1 : 0}));
         toast('Đã lưu khuyến mãi', 'ok');
         return this.render();
+      }
+      if (f.id === 'khoTmF'){
+        const id = Number(f.dataset.id) || 0, r = await this.khoGoi('stock_group_save', {id, name: v.name});
+        return this.khoMo(id ? null : {loai: 'them', id: r.id});
+      }
+      if (f.id === 'khoThemF' || f.id === 'khoSuaF'){
+        const id = Number(f.dataset.id), them = f.id === 'khoThemF', min = docSo(v.min), qty = them ? docSo(v.qty) : 0;
+        if (qty === null) return toast('Gõ số đang còn, vd. 2 hoặc 0,5. Hết rồi thì gõ 0.', 'bad');
+        if (min === null) return toast('Ô "Còn mấy là báo đặt" phải là số, vd. 2 hoặc 0,5.', 'bad');
+        await this.khoGoi('stock_save', them ? {group_id: id, name: v.name, unit: v.unit, note: v.note, qty, min}
+                                             : {id, group_id: Number(v.group_id), name: v.name, unit: v.unit, note: v.note, min});
+        if (!them) toast('Đã lưu', 'ok');            // thêm món thì món hiện ngay phía trên, câu báo chỉ che mất nút
+        return this.khoMo(them ? {loai: 'them', id, unit: v.unit, min: v.min} : null);
+      }
+      if (f.id === 'khoHangF'){
+        const add = docSo(v.add);
+        if (!add) return toast('Gõ số vừa về, vd. 3 hoặc 0,5.', 'bad');
+        await this.khoGoi('stock_in', {id: Number(f.dataset.id), add, from: Number(f.dataset.from)});
+        toast('Đã cộng vào tồn', 'ok');
+        return this.khoMo(null);
       }
       if (f.id === 'noticeForm'){
         const r = await API.call('notice_save', Object.assign({}, v, {id: Number(f.dataset.id),

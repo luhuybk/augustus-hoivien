@@ -1899,7 +1899,7 @@ case 'dashboard': {
        'reports_open' => (int)db()->query("SELECT COUNT(*) FROM bill_reports WHERE status = 'open'")->fetchColumn(),
        'bookings_today' => (int)$q("SELECT COUNT(*) n FROM bookings WHERE book_date = ? AND status IN ('booked','arrived','done')", [$today])['n'],
        'unconfirmed' => (int)$q("SELECT COUNT(*) n FROM bookings WHERE confirmed = 0 AND status = 'booked' AND book_date >= ?", [$today])['n'],
-       'tasks_week' => taskWeek(), 'charts' => dashCharts($today),
+       'tasks_week' => taskWeek(), 'stock' => mhStockBrief(), 'charts' => dashCharts($today),
        'svc' => (function () use ($month) {
          $r = serviceReport($month . '-01', $month . '-31');
          $lam = array_sum(array_column($r['steps'], 'done')); $bo = array_sum(array_column($r['steps'], 'skip'));
@@ -2722,6 +2722,190 @@ case 'user_save': {
   out(['ok' => true, 'id' => $id]);
 }
 
+/* ===== trà bánh mời khách =====
+
+   Chủ và quầy cùng thêm món, sửa số còn lại, đánh dấu đã đặt / hàng về. Lệnh
+   nào cũng trả lại cả bảng tồn, màn hình khỏi phải hỏi thêm lần nữa. */
+
+case 'stock': {
+  $u = mhRequireUser();
+  out(['ok' => true, 'stock' => mhStock($u)]);
+}
+
+case 'stock_group_save': {
+  $u = mhRequireUser();
+  $id = (int)inp('id', 0);
+  $ten = mb_substr(trim(preg_replace('/\s+/u', ' ', (string)inp('name', ''))), 0, 40);
+  if ($ten === '') out(['ok' => false, 'error' => 'Ghi tên thư mục (Bánh mời, Trà…).'], 400);
+  db()->beginTransaction();
+  $cu = null;
+  foreach (db()->query('SELECT id, name FROM stock_groups')->fetchAll() as $g) {
+    if ((int)$g['id'] === $id) { $cu = $g['name']; continue; }
+    if (mb_strtolower($g['name']) === mb_strtolower($ten)) mhStockNo($u, "Đã có thư mục \"{$g['name']}\" rồi.");
+  }
+  if ($id) {
+    if ($cu === null) mhStockNo($u, 'Thư mục này không còn nữa.', 404);
+    db()->prepare('UPDATE stock_groups SET name = ? WHERE id = ?')->execute([$ten, $id]);
+    if ($cu !== $ten) mhAudit($u['id'], 'stock_group', "$cu → $ten");
+  } else {
+    db()->prepare('INSERT INTO stock_groups (name, created_at, created_by) VALUES (?,?,?)')->execute([$ten, time(), $u['id']]);
+    $id = (int)db()->lastInsertId();
+    mhAudit($u['id'], 'stock_group', "Thêm $ten");
+  }
+  out(['ok' => true, 'id' => $id, 'stock' => mhStock($u)]);
+}
+
+case 'stock_group_del': {
+  $u = mhRequireUser();
+  db()->beginTransaction();
+  $st = db()->prepare('SELECT g.name, (SELECT COUNT(*) FROM stock_items i WHERE i.group_id = g.id) AS n FROM stock_groups g WHERE g.id = ?');
+  $st->execute([(int)inp('id', 0)]);
+  $g = $st->fetch();
+  if (!$g) mhStockNo($u, 'Thư mục này không còn nữa.', 404);
+  if ((int)$g['n']) mhStockNo($u, "Thư mục \"{$g['name']}\" còn {$g['n']} món — chuyển món sang thư mục khác hoặc xoá món trước đã.");
+  db()->prepare('DELETE FROM stock_groups WHERE id = ?')->execute([(int)inp('id', 0)]);
+  mhAudit($u['id'], 'stock_group', "Xoá {$g['name']}");
+  out(['ok' => true, 'stock' => mhStock($u)]);
+}
+
+/* Thêm món (kèm số đang còn) hoặc sửa thông tin món. Số tồn của món đã có thì
+   sửa bằng stock_qty — để ở đây là bấm Lưu trên màn hình cũ đè mất số mới. */
+case 'stock_save': {
+  $u = mhRequireUser();
+  $id = (int)inp('id', 0); $tm = (int)inp('group_id', 0);
+  $chu = function (string $k, int $dai): string { return mb_substr(trim(preg_replace('/\s+/u', ' ', (string)inp($k, ''))), 0, $dai); };
+  $ten = $chu('name', 80); $dv = $chu('unit', 20); $ghi = $chu('note', 200);
+  if ($ten === '') out(['ok' => false, 'error' => 'Ghi tên món.'], 400);
+  $min = mhStockNum(inp('min', 1));
+  if ($min === null) out(['ok' => false, 'error' => 'Ô "Còn mấy là báo đặt" phải là số, vd. 2 hoặc 0,5.'], 400);
+  $so = $id ? 0.0 : mhStockNum(inp('qty'));
+  if ($so === null) out(['ok' => false, 'error' => 'Gõ số đang còn (hết rồi thì gõ 0).'], 400);
+  db()->beginTransaction();
+  $st = db()->prepare('SELECT 1 FROM stock_groups WHERE id = ?'); $st->execute([$tm]);
+  if (!$st->fetchColumn()) mhStockNo($u, 'Thư mục này không còn nữa — chọn thư mục khác.', 404);
+  $st = db()->prepare('SELECT name FROM stock_items WHERE group_id = ? AND id <> ?'); $st->execute([$tm, $id]);
+  foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $x)
+    if (mb_strtolower($x) === mb_strtolower($ten)) mhStockNo($u, "Trong thư mục này đã có \"$x\" rồi.");
+  if ($id) {
+    $m = mhStockItem($u, $id);
+    db()->prepare('UPDATE stock_items SET group_id = ?, name = ?, unit = ?, min_qty = ?, note = ? WHERE id = ?')->execute([$tm, $ten, $dv, $min, $ghi, $id]);
+    mhAudit($u['id'], 'stock_edit', ($m['name'] === $ten ? $ten : "{$m['name']} → $ten") . ' · còn ' . mhStockText($min, $dv) . ' là báo đặt');
+  } else {
+    db()->prepare('INSERT INTO stock_items (group_id, name, unit, qty, min_qty, note, counted_at, counted_by, created_at, created_by) VALUES (?,?,?,?,?,?,?,?,?,?)')
+        ->execute([$tm, $ten, $dv, $so, $min, $ghi, time(), $u['id'], time(), $u['id']]);
+    $id = (int)db()->lastInsertId();
+    mhStockLog($id, $u['id'], 'them', 0, $so);
+    mhAudit($u['id'], 'stock_add', "$ten · còn " . mhStockText($so, $dv));
+  }
+  out(['ok' => true, 'id' => $id, 'stock' => mhStock($u)]);
+}
+
+case 'stock_del': {
+  $u = mhRequireUser();
+  db()->beginTransaction();
+  $m = mhStockItem($u, (int)inp('id', 0));
+  if (!mhIsOwner($u) && ($m['created_by'] !== $u['id'] || $m['created_at'] < strtotime(mhToday())))
+    out(['ok' => false, 'error' => 'Quầy chỉ xoá được món vừa thêm nhầm trong ngày. Món cũ thì nhờ chủ quán xoá.'], 403);
+  db()->prepare('DELETE FROM stock_items WHERE id = ?')->execute([$m['id']]);      // lịch sử của món đi theo
+  mhAudit($u['id'], 'stock_del', $m['name'] . ' · lúc xoá còn ' . mhStockText($m['qty'], $m['unit']));
+  out(['ok' => true, 'stock' => mhStock($u)]);
+}
+
+/* Sửa số còn lại: delta cho nút − / + (hai máy cùng bấm thì cộng dồn đúng),
+   qty khi gõ thẳng con số vừa đếm. */
+case 'stock_qty': {
+  $u = mhRequireUser();
+  db()->beginTransaction();
+  $m = mhStockItem($u, (int)inp('id', 0));
+  if (inp('qty') !== null) $moi = mhStockNum(inp('qty'));
+  else {
+    $d = inp('delta');
+    $moi = (is_int($d) || is_float($d)) && abs($d) <= 99999 ? mhStockNum(max(0, $m['qty'] + $d)) : null;
+  }
+  if ($moi === null) out(['ok' => false, 'error' => 'Số lượng không hợp lệ — gõ số từ 0 trở lên, vd. 2 hoặc 0,5.'], 400);
+  $ve = mhStockSet($m, $moi, $u['id']);
+  out(['ok' => true, 'arrived' => $ve, 'stock' => mhStock($u)]);
+}
+
+/* Hàng về: cộng thêm vào tồn. from = số tồn màn hình đang hiện — khác với sổ
+   tức là máy kia vừa ghi rồi, đừng cộng lần nữa. */
+case 'stock_in': {
+  $u = mhRequireUser();
+  $them = mhStockNum(inp('add'));
+  if (!$them) out(['ok' => false, 'error' => 'Gõ số vừa về, vd. 3 hoặc 0,5.'], 400);
+  db()->beginTransaction();
+  $m = mhStockItem($u, (int)inp('id', 0));
+  $tu = mhStockNum(inp('from'));
+  if ($tu === null || abs($tu - $m['qty']) > 0.001)
+    mhStockNo($u, "Số tồn của \"{$m['name']}\" vừa đổi thành " . mhStockText($m['qty'], $m['unit']) . ' — có thể máy kia ghi rồi. Xem lại, đúng là chưa cộng thì bấm lần nữa.');
+  $moi = mhStockNum($m['qty'] + $them);
+  if ($moi === null) out(['ok' => false, 'error' => 'Số lượng lớn quá — xem lại số vừa gõ.'], 400);
+  mhStockSet($m, $moi, $u['id'], true);
+  mhAudit($u['id'], 'stock_in', "{$m['name']} · +" . mhStockText($them, $m['unit']) . ' → còn ' . mhStockText($moi, $m['unit']));
+  out(['ok' => true, 'stock' => mhStock($u)]);
+}
+
+/* Đánh dấu đã đặt (một hay nhiều món) / gỡ dấu. Có người bấm trước rồi thì
+   báo lại chứ không im lặng ghi đè — kẻo hai người cùng gọi đặt một món. */
+case 'stock_order': {
+  $u = mhRequireUser();
+  $ids = array_slice(array_values(array_unique(array_map('intval', array_filter((array)inp('ids', []), 'is_scalar')))), 0, 500);
+  if (!$ids) out(['ok' => false, 'error' => 'Chưa chọn món nào.'], 400);
+  $dat = (bool)inp('on', 1);
+  db()->beginTransaction();
+  $ds = array_map(function ($id) use ($u) { return mhStockItem($u, $id); }, $ids);
+  if ($dat) foreach ($ds as $m) if ($m['ordered_at'] !== null) {
+    $st = db()->prepare('SELECT name FROM users WHERE id = ?'); $st->execute([(int)$m['ordered_by']]);
+    mhStockNo($u, "\"{$m['name']}\" đã được " . ($st->fetchColumn() ?: 'người khác') . ' bấm Đã đặt lúc ' . date('H:i d/m', $m['ordered_at']) . ' — coi chừng đặt hai lần.');
+  }
+  $ten = [];
+  foreach ($ds as $m) {
+    if (!$dat && $m['ordered_at'] === null) continue;            // hàng vừa về, dấu đã gỡ rồi
+    db()->prepare('UPDATE stock_items SET ordered_at = ?, ordered_by = ?, mark_qty = ? WHERE id = ?')
+        ->execute([$dat ? time() : null, $dat ? $u['id'] : null, $m['qty'], $m['id']]);
+    mhStockLog($m['id'], $u['id'], $dat ? 'dat' : 'bo_dat', $m['qty'], $m['qty']);
+    $ten[] = $m['name'];
+  }
+  if ($ten) mhAudit($u['id'], $dat ? 'stock_order' : 'stock_unorder', implode(', ', $ten));
+  out(['ok' => true, 'stock' => mhStock($u)]);
+}
+
+/* Tự báo "cần đặt" dù số chưa xuống mức (sắp đông khách…), hoặc rút lại. */
+case 'stock_want': {
+  $u = mhRequireUser();
+  $on = inp('on') ? 1 : 0;
+  db()->beginTransaction();
+  $m = mhStockItem($u, (int)inp('id', 0));
+  if ($m['want'] !== $on) {
+    db()->prepare('UPDATE stock_items SET want = ?, mark_qty = CASE WHEN ordered_at IS NULL THEN qty ELSE mark_qty END WHERE id = ?')->execute([$on, $m['id']]);
+    mhStockLog($m['id'], $u['id'], $on ? 'can' : 'bo_can', $m['qty'], $m['qty']);
+  }
+  out(['ok' => true, 'stock' => mhStock($u)]);
+}
+
+/* Đếm lại hết, số nào cũng đúng. Mốc "hàng về" hạ theo số vừa xác nhận. */
+case 'stock_checked': {
+  $u = mhRequireUser();
+  db()->prepare('UPDATE stock_items SET mark_qty = MIN(mark_qty, qty), counted_at = ?, counted_by = ?')->execute([time(), $u['id']]);
+  out(['ok' => true, 'stock' => mhStock($u)]);
+}
+
+/* Lịch sử một món + 30 ngày qua dùng bao nhiêu (tổng những lần số giảm). */
+case 'stock_log': {
+  $u = mhRequireUser();
+  $m = mhStockItem($u, (int)inp('id', 0));
+  $st = db()->prepare('SELECT l.*, u.name AS by_name FROM stock_log l LEFT JOIN users u ON u.id = l.user_id WHERE l.item_id = ? ORDER BY l.id DESC LIMIT 12');
+  $st->execute([$m['id']]);
+  $dong = array_map(function ($l) {
+    return ['time' => date('d/m H:i', (int)$l['at']), 'by' => (string)$l['by_name'], 'kind' => $l['kind'],
+            'from' => round((float)$l['before_qty'], 2), 'to' => round((float)$l['after_qty'], 2)];
+  }, $st->fetchAll());
+  $st = db()->prepare("SELECT COALESCE(SUM(before_qty - after_qty), 0) FROM stock_log WHERE item_id = ? AND kind = 'dem' AND after_qty < before_qty AND at >= ?");
+  $st->execute([$m['id'], time() - 30 * 86400]);
+  out(['ok' => true, 'id' => $m['id'], 'rows' => $dong, 'used' => round((float)$st->fetchColumn(), 2),
+       'days' => max(1, min(30, mhStockDays($m['created_at'])))]);
+}
+
 /* ===== bảng tin: việc ở tiệm, thông báo, khuyến mãi =====
 
    Mọi tài khoản (cả thợ) đều xem được. Nhân viên tick việc, thêm việc làm
@@ -2761,11 +2945,14 @@ case 'board': {
        'week' => $owner ? taskWeek() : null]);
 }
 
-/* Số chấm đỏ trên tab Bảng tin: thông báo chưa đọc + việc của tôi còn lại. */
+/* Chấm nhắc trên thanh mục: thông báo chưa đọc, việc của tôi còn lại, trà bánh cần đặt. */
 case 'board_count': {
   $u = mhRequireUser();
+  /* Trà bánh: số món cần đặt; đủ hết mà lâu quá chưa ai đếm lại thì nhắc đếm. Thợ không dùng mục này. */
+  $kho = $u['role'] === 'barber' ? null : mhStockBrief();
   out(['ok' => true, 'today' => mhToday(), 'notices' => mhNoticeUnread($u),
-       'tasks' => count(array_filter(mhTasksToday($u), function ($t) { return !$t['done'] && $t['mine']; }))]);
+       'tasks' => count(array_filter(mhTasksToday($u), function ($t) { return !$t['done'] && $t['mine']; })),
+       'stock' => $kho ? count($kho['need']) : 0, 'stock_stale' => $kho ? $kho['stale'] : 0]);
 }
 
 case 'task_save': {

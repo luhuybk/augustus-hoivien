@@ -606,3 +606,42 @@ CREATE TABLE IF NOT EXISTS tickets (
   cancel_note TEXT    NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_ticket_status ON tickets(status, open_date);
+
+/* ---------------- trà bánh mời khách ----------------
+
+   Bánh, trà, nước để mời khách: còn bao nhiêu, món nào cần đặt. Chỉ là đồ
+   mời, không dính tới hoá đơn hay két. Chia theo thư mục (Bánh mời, Trà…). */
+CREATE TABLE IF NOT EXISTS stock_groups (
+  id          INTEGER PRIMARY KEY,
+  name        TEXT    NOT NULL,
+  created_at  INTEGER NOT NULL,
+  created_by  INTEGER
+);
+CREATE TABLE IF NOT EXISTS stock_items (
+  id          INTEGER PRIMARY KEY,
+  group_id    INTEGER NOT NULL REFERENCES stock_groups(id),
+  name        TEXT    NOT NULL,
+  unit        TEXT    NOT NULL DEFAULT '',     -- thùng, hộp, gói…
+  qty         REAL    NOT NULL DEFAULT 0,      -- đang còn (nửa thùng = 0.5)
+  min_qty     REAL    NOT NULL DEFAULT 1,      -- còn từ chừng này trở xuống là cần đặt
+  want        INTEGER NOT NULL DEFAULT 0,      -- 1 = có người báo cần đặt dù số chưa xuống mức
+  ordered_at  INTEGER,                         -- đã đặt, đang chờ hàng
+  ordered_by  INTEGER,
+  mark_qty    REAL    NOT NULL DEFAULT 0,      -- tồn lúc báo / lúc đặt: vượt số này là hàng đã về
+  note        TEXT    NOT NULL DEFAULT '',     -- đặt ở đâu, số điện thoại…
+  counted_at  INTEGER NOT NULL,                -- lần cuối có người sửa số hoặc bấm "vừa kiểm"
+  counted_by  INTEGER,
+  created_at  INTEGER NOT NULL,
+  created_by  INTEGER
+);
+/* kind: them (tạo món) · dem (sửa số) · ve (hàng về) · dat / bo_dat · can / bo_can. */
+CREATE TABLE IF NOT EXISTS stock_log (
+  id          INTEGER PRIMARY KEY,
+  item_id     INTEGER NOT NULL REFERENCES stock_items(id) ON DELETE CASCADE,
+  at          INTEGER NOT NULL,
+  user_id     INTEGER,
+  kind        TEXT    NOT NULL,
+  before_qty  REAL    NOT NULL DEFAULT 0,
+  after_qty   REAL    NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_stock_log ON stock_log(item_id, id);

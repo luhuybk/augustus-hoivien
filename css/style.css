@@ -913,3 +913,63 @@ tr.sec .secadd{color:var(--acc)}
   .adjform .grid2 .flabel{display:flex;flex-direction:column;justify-content:flex-end}
   .card .tblwrap .tbl:not(.xl) th,.card .tblwrap .tbl:not(.xl) td{padding-left:7px;padding-right:7px}
 }
+
+/* ---------- trà bánh mời khách ----------
+   Mỗi món một dòng: tên + trạng thái bên trái, − số + bên phải. Nút − / + to
+   bằng đầu ngón tay vì quầy đứng bấm trên máy tính bảng. */
+.khodu{color:var(--ok)}
+.khorow{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--line)}
+.khorow .sub{font-size:13px;color:var(--tx2);line-height:1.45;overflow-wrap:anywhere}
+.khorow > .btn,.khorow > .badge,.khorow > .link{flex:none}
+/* Cao và rộng xấp xỉ nút "Đã đặt" nó thay chỗ, để các dòng dưới không nhảy. */
+.khoxong{flex:none;display:grid;justify-items:center;min-width:92px;font-size:13.5px;line-height:1.3;color:var(--ok)}
+.khoxong .link{padding:1px 8px;font-size:13px}
+.khohet{color:var(--bad)}
+.khotre{color:var(--warn);font-weight:600}
+/* Nền sáng: vàng / đỏ / xanh gốc quá nhạt để đọc, mà ở trang này chữ màu chính là lời nhắc. */
+[data-theme="light"] .khopg{--ok:#147a4d;--warn:#8f5a00;--bad:#c62f2f}
+.khoten{text-align:left;padding:2px 0;line-height:1.35;overflow-wrap:anywhere}
+.khoten b{font-weight:600}
+.khoten .tt{display:block;margin-top:3px;font-size:12.5px}
+.khoten .tt .dim{font-size:12.5px}
+.khotmten{font-size:16px}
+.khotmten i{display:inline-block;width:18px;font-style:normal;color:var(--tx3);font-size:13px}
+.khotm > .row{margin-bottom:8px}
+.khothem{display:block;width:100%;text-align:left;padding:10px 0 0;border-top:1px solid var(--line)}
+.stp{flex:none;display:flex;align-items:stretch;border:1px solid var(--line);border-radius:12px;background:var(--bg3);overflow:hidden}
+.stp button{width:44px;font-size:22px;line-height:1;color:var(--tx);touch-action:manipulation;user-select:none;-webkit-user-select:none}
+.stp button:active{background:var(--bg4)}
+.stp button:disabled{color:var(--tx3);opacity:.5}
+.stp label{display:block;width:62px;padding:4px 0 5px;text-align:center;border:solid var(--line);border-width:0 1px;cursor:text}
+.stp small{display:block;font-size:11px;line-height:1.2;color:var(--tx3);padding:0 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stq{display:block;width:100%;padding:0;border:0;background:none;text-align:center;font-size:18px;line-height:1.3;font-weight:700;font-variant-numeric:tabular-nums}
+.stq:focus{outline:none;color:var(--acc)}
+.stp:focus-within{border-color:var(--acc)}
+.khoform{margin:2px 0 10px;scroll-margin-bottom:90px}
+.khoform label .dim{font-size:12px}
+.khonut{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.khols{margin-top:12px;font-size:13px}
+.khols .kd{padding:6px 0;font-size:13px}
+.khodung{padding-bottom:6px}
+.khokiem{margin-top:14px;flex-wrap:wrap}
+.khotmmoi{scroll-margin-bottom:90px}
+.khotrong{text-align:center;padding:26px 18px}
+.khotrong .ic{font-size:38px;line-height:1}
+.khotrong h3{margin:10px 0 4px}
+.khotrong .khotmmoi{max-width:460px;margin:16px auto 0}
+.khotrong .mvgoi{justify-content:center}
+@media (min-width:1024px){
+  .khogrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px;align-items:start}
+  .tabs .tmob{display:none}
+  .tabs{overflow-y:auto}
+  .tabs .tdot{right:-8px}
+}
+/* Màn hình thấp (laptop 768px trừ thanh trình duyệt): thu thanh bên lại để mục cuối không khuất. */
+@media (min-width:1024px) and (max-height:760px){
+  .tabs{padding-top:12px;padding-bottom:8px;gap:1px}
+  .tabs .brand{padding-bottom:10px;margin-bottom:4px}
+  .tabs button{padding:8px 12px}
+  .tabs .hint{display:none}
+}
+/* Thanh dưới trên điện thoại của chủ đã đủ 11 nút: Trà bánh chỉ có ở thanh bên của máy tính. */
+@media (max-width:1023px){ .tabs button.tpc{display:none} }

@@ -2207,6 +2207,139 @@ function mhNoticeUnread(array $u): int {
   return (int)$st->fetchColumn();
 }
 
+/* ---------------- trà bánh mời khách ----------------
+
+   Quầy sửa số còn lại; món nào còn từ min_qty trở xuống (hoặc có người bấm
+   "Báo cần đặt") là món cần đặt — chủ thấy ở Tổng quan. Bấm "Đã đặt" thì thôi
+   nhắc, chờ hàng về.
+
+   Dấu "đã đặt" tự gỡ khi tồn tăng vượt mức lúc đặt: hàng về mà người ta sửa
+   thẳng con số chứ không bấm nút Hàng về thì vẫn hiểu. Không tự gỡ thì quên bấm
+   một lần là dấu treo mãi, lần sau hết hàng không ai được nhắc nữa. */
+const MH_KHO_CHO = 7;       // ngày: đặt lâu chừng này chưa về, hoặc lâu chừng này chưa ai đếm lại, thì nhắc
+const MH_KHO_LO  = 600;     // giây: trong 10 phút coi như còn đang sửa dở (bấm nhầm − rồi + lại)
+
+function mhStockRow(array $r): array {
+  foreach (['id', 'group_id', 'want', 'counted_at', 'created_at', 'created_by'] as $k) $r[$k] = (int)$r[$k];
+  foreach (['qty', 'min_qty', 'mark_qty'] as $k) $r[$k] = round((float)$r[$k], 2);
+  $r['ordered_at'] = $r['ordered_at'] === null ? null : (int)$r['ordered_at'];
+  return $r;
+}
+
+function mhStockRows(): array {
+  return array_map('mhStockRow', db()->query('SELECT i.*, a.name AS ordered_name, b.name AS counted_name FROM stock_items i
+                                                LEFT JOIN users a ON a.id = i.ordered_by LEFT JOIN users b ON b.id = i.counted_by
+                                               ORDER BY i.id')->fetchAll());
+}
+
+/* dat = đã đặt, chờ hàng · het = hết · can = cần đặt · du = còn đủ. */
+function mhStockState(array $m): string {
+  if ($m['ordered_at'] !== null) return 'dat';
+  if ($m['qty'] <= 0) return 'het';
+  return $m['want'] || $m['qty'] <= $m['min_qty'] ? 'can' : 'du';
+}
+
+/* Tồn phải vượt mức này mới tính là hàng đã về. Số đứng yên quá 10 phút là số
+   thật (đặt lúc còn 2, nay còn 0, nhập 2 là hàng về); vừa đổi xong thì giữ mốc
+   cũ, để bấm nhầm − rồi + lại không làm mất dấu "đã đặt". */
+function mhStockMark(array $m): float {
+  return time() - $m['counted_at'] > MH_KHO_LO ? min($m['mark_qty'], $m['qty']) : $m['mark_qty'];
+}
+
+function mhStockDays(int $at): int { return (int)round((strtotime(mhToday()) - strtotime(mhToday($at))) / 86400); }
+
+/* Cả màn Trà bánh: thư mục, món, trạng thái từng món. */
+function mhStock(array $u): array {
+  $chu = mhIsOwner($u); $dauNgay = strtotime(mhToday());
+  /* Lần hàng về gần nhất được bao nhiêu — điền sẵn cho lần sau. */
+  $ve = [];
+  foreach (db()->query("SELECT item_id, after_qty - before_qty AS n FROM stock_log
+                         WHERE id IN (SELECT MAX(id) FROM stock_log WHERE kind = 've' GROUP BY item_id)")->fetchAll() as $r)
+    $ve[(int)$r['item_id']] = round((float)$r['n'], 2);
+  $dem = null;
+  $mon = array_map(function ($m) use ($chu, $u, $dauNgay, $ve, &$dem) {
+    if (!$dem || $m['counted_at'] > $dem['at'])
+      $dem = ['at' => $m['counted_at'], 'by' => (string)$m['counted_name'], 'days' => mhStockDays($m['counted_at'])];
+    $ngay = $m['ordered_at'] === null ? 0 : mhStockDays($m['ordered_at']);
+    return ['id' => $m['id'], 'group_id' => $m['group_id'], 'name' => $m['name'], 'unit' => $m['unit'], 'note' => $m['note'],
+            'qty' => $m['qty'], 'min' => $m['min_qty'], 'state' => mhStockState($m), 'want' => $m['want'],
+            'ordered' => $m['ordered_at'] === null ? null
+              : ['at' => $m['ordered_at'], 'date' => mhToday($m['ordered_at']), 'days' => $ngay, 'by' => (string)$m['ordered_name'],
+                 'late' => $ngay >= MH_KHO_CHO, 'mark' => mhStockMark($m)],
+            'last_in' => $ve[$m['id']] ?? null,
+            /* Quầy chỉ xoá được món vừa thêm nhầm trong ngày; món cũ thì chủ xoá. */
+            'can_del' => $chu || ($m['created_by'] === $u['id'] && $m['created_at'] >= $dauNgay)];
+  }, mhStockRows());
+  return ['groups' => array_map(function ($g) { return ['id' => (int)$g['id'], 'name' => $g['name']]; },
+                                db()->query('SELECT id, name FROM stock_groups ORDER BY id')->fetchAll()),
+          'items' => $mon, 'checked' => $dem, 'stale' => $dem && $dem['days'] >= MH_KHO_CHO ? $dem['days'] : 0];
+}
+
+/* Tóm tắt cho Tổng quan và chấm nhắc trên thanh mục. */
+function mhStockBrief(): array {
+  $can = $tre = []; $cho = $dem = 0;
+  $ds = mhStockRows();
+  foreach ($ds as $m) {
+    $dem = max($dem, $m['counted_at']);
+    $s = mhStockState($m);
+    if ($s === 'dat') { $cho++; if (mhStockDays($m['ordered_at']) >= MH_KHO_CHO) $tre[] = $m['name']; }
+    elseif ($s !== 'du') $can[] = ['name' => $m['name'], 'qty' => $m['qty'], 'unit' => $m['unit']];
+  }
+  $lau = $ds ? mhStockDays($dem) : 0;
+  return ['items' => count($ds), 'need' => $can, 'waiting' => $cho, 'late' => $tre, 'stale' => $lau >= MH_KHO_CHO ? $lau : 0];
+}
+
+/* Từ chối kèm bảng tồn mới nhất, để màn hình cũ tự cập nhật theo. */
+function mhStockNo(array $u, string $loi, int $ma = 409): void {
+  out(['ok' => false, 'code' => 'changed', 'error' => $loi, 'stock' => mhStock($u)], $ma);
+}
+
+function mhStockItem(array $u, int $id): array {
+  $st = db()->prepare('SELECT * FROM stock_items WHERE id = ?'); $st->execute([$id]);
+  $r = $st->fetch();
+  if (!$r) mhStockNo($u, 'Món này không còn trong danh sách nữa.', 404);
+  return mhStockRow($r);
+}
+
+/* Số lượng app gửi lên: 0 đến 99.999, tối đa hai số lẻ. null = không đọc được. */
+function mhStockNum($v): ?float {
+  if (!is_int($v) && !is_float($v) && !(is_string($v) && is_numeric($v))) return null;
+  $n = round((float)$v, 2);
+  return is_finite($n) && $n >= 0 && $n <= 99999 ? $n : null;
+}
+
+/* 2 thùng · 0,5 hộp — cho câu báo và nhật ký. */
+function mhStockText(float $n, string $dv): string {
+  $s = number_format($n, 2, ',', '.');
+  return rtrim(rtrim($s, '0'), ',') . ($dv !== '' ? ' ' . $dv : '');
+}
+
+function mhStockLog(int $mon, int $uid, string $kind, float $cu = 0, float $moi = 0): void {
+  /* Bấm − ba cái liền là một lần đếm, không phải ba dòng lịch sử. */
+  if ($kind === 'dem') {
+    $st = db()->prepare('SELECT * FROM stock_log WHERE item_id = ? ORDER BY id DESC LIMIT 1'); $st->execute([$mon]);
+    $l = $st->fetch();
+    if ($l && $l['kind'] === 'dem' && (int)$l['user_id'] === $uid && time() - (int)$l['at'] < 180) {
+      if (abs((float)$l['before_qty'] - $moi) < 0.001) db()->prepare('DELETE FROM stock_log WHERE id = ?')->execute([(int)$l['id']]);
+      else db()->prepare('UPDATE stock_log SET after_qty = ?, at = ? WHERE id = ?')->execute([$moi, time(), (int)$l['id']]);
+      return;
+    }
+  }
+  db()->prepare('INSERT INTO stock_log (item_id, at, user_id, kind, before_qty, after_qty) VALUES (?,?,?,?,?,?)')
+      ->execute([$mon, time(), $uid, $kind, $cu, $moi]);
+}
+
+/* Ghi số tồn mới. Trả true khi vì vậy mà gỡ dấu "đã đặt" / "báo cần đặt" (hàng đã về). */
+function mhStockSet(array $m, float $moi, int $uid, bool $hangVe = false): bool {
+  $moc = mhStockMark($m);
+  $dau = $m['ordered_at'] !== null || $m['want'];
+  $ve = $hangVe || ($dau && $moi > $moc);
+  db()->prepare('UPDATE stock_items SET qty = ?, mark_qty = ?, want = ?, ordered_at = ?, ordered_by = ?, counted_at = ?, counted_by = ? WHERE id = ?')
+      ->execute([$moi, $moc, $ve ? 0 : $m['want'], $ve ? null : $m['ordered_at'], $ve ? null : $m['ordered_by'], time(), $uid, $m['id']]);
+  if ($moi !== $m['qty']) mhStockLog($m['id'], $uid, $hangVe || ($ve && $m['ordered_at'] !== null) ? 've' : 'dem', $m['qty'], $moi);
+  return $ve && $dau;
+}
+
 /* ---------------- quy trình phục vụ ----------------
 
    Chủ đặt các bước phải làm với mỗi khách (mời nước, mời bánh, hỏi cảm
